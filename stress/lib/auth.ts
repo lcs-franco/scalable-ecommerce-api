@@ -1,5 +1,5 @@
 import exec from 'k6/execution'
-import { sendBatch } from './http.ts'
+import { send, sendBatch } from './http.ts'
 import { FIRST_PLAIN_USER, PASSWORD, USERS, email } from './world.ts'
 
 const LOGIN_BATCH = 20
@@ -46,6 +46,20 @@ export function loginUsers(count = Number(__ENV.K6_USERS || 200)) {
   }
 
   return sessions
+}
+
+export function login(userEmail: string) {
+  const response = send({
+    method: 'POST',
+    route: '/api/auth/login',
+    body: { email: userEmail, password: PASSWORD },
+  })
+
+  if (response.status !== 200) {
+    throw new Error(`login of ${userEmail} returned ${response.status}`)
+  }
+
+  return (response.json() as { accessToken: string }).accessToken
 }
 
 // One user per VU: a VU runs one iteration at a time, so a cart never sees two checkouts at once
