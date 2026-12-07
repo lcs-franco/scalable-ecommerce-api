@@ -43,6 +43,9 @@ SEED_SCALE=1 stress/scripts/attack.sh smoke
 # Extra arguments go to `k6 run`
 SEED_SCALE=1 stress/scripts/attack.sh smoke --quiet --no-color
 
+# Query plans of the API's reads: EXPLAIN (ANALYZE, BUFFERS) into results/explain-<db>-<timestamp>.txt
+stress/scripts/explain.sh
+
 # Only the invariants, for a run started at <timestamp> with the hot product at <stock>
 stress/scripts/verify.sh --since '<timestamp>' --hot-initial <stock>
 ```
