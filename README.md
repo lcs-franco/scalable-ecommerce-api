@@ -225,7 +225,7 @@ Shopper journey through the gateway: `POST /api/auth/register` → `POST /api/au
 
 `pnpm dev` (stop with `pnpm dev:down`) runs the platform with hot reload: each service runs `tsx watch` with its `src/` mounted, and ports 3001–3006 are exposed for debugging. Changes to `packages/*` or dependencies need a rebuild (`pnpm dev` builds on start).
 
-`pnpm obs` (stop with `pnpm obs:down`) does the same plus the `observability` profile: Grafana at http://localhost:3100 (no login, opens on the platform dashboard) and Prometheus at http://localhost:9090. Services expose `/metrics` only inside the compose network, on port 9464.
+`pnpm obs` (stop with `pnpm obs:down`) does the same plus the `observability` profile: Grafana at http://localhost:3100 (no login, opens on the platform dashboard, with the services' logs from Loki) and Prometheus at http://localhost:9090. To follow one request across services, open Explore on the Loki datasource and query `{service=~".+"} | json | reqId="<x-request-id>"` (the gateway echoes the id in the `x-request-id` response header). Services expose `/metrics` only inside the compose network, on port 9464.
 
 ## Testing
 
@@ -245,7 +245,7 @@ pnpm test
 ## Known limitations and next steps
 
 - No dead-letter topic or retry policy for handler failures ([#34](https://github.com/lcs-franco/scalable-ecommerce-api/issues/34)).
-- Payments that need 3D Secure (`requires_action`) are not handled ([#57](https://github.com/lcs-franco/scalable-ecommerce-api/issues/57)).
+- Cards that require 3D Secure / SCA (`requires_action`) cannot be charged: payment runs asynchronously after the order is placed, so the shopper is not there to authenticate. payment-service cancels the PaymentIntent and reports the payment as failed, which cancels the order. The full 3DS flow (confirming client-side with Stripe.js) is not implemented.
 - No automated end-to-end test of the shopper journey through the gateway ([#35](https://github.com/lcs-franco/scalable-ecommerce-api/issues/35)).
 - `X-Request-Id` reaches the services but is not yet in their logs ([#46](https://github.com/lcs-franco/scalable-ecommerce-api/issues/46)).
 - The restore-stock compensation in the placement saga is not idempotent ([#21](https://github.com/lcs-franco/scalable-ecommerce-api/issues/21)).
