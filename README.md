@@ -22,6 +22,7 @@ What it demonstrates:
 - [Project structure](#project-structure)
 - [Quickstart](#quickstart)
 - [Testing](#testing)
+- [Stress campaign](#stress-campaign)
 - [Known limitations and next steps](#known-limitations-and-next-steps)
 - [License](#license)
 
@@ -241,6 +242,14 @@ pnpm test
 - **Real broker**: the `kafka.test.ts` suites (and notification's `consumers.test.ts`) run the outbox relay and the consumers against Kafka, using the helpers in `@ecommerce/events/testing`. Run them against `pnpm infra`, not `pnpm dev`: the running services' consumer groups would also consume the test messages.
 - **What is faked**: only the payment provider. payment-service tests inject a fake processor, the Stripe adapter is unit-tested against a stubbed SDK, and a contract test hits the real Stripe test API when `STRIPE_SECRET_KEY` is exported in the shell (skipped in CI).
 - **CI** ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)): on every PR to `main`, typecheck and build, then the full suite against the same infrastructure as locally (`docker/infra.yaml` via `pnpm infra`).
+
+## Stress campaign
+
+A [stress world](stress/README.md) with a deliberately absurd dataset (5M products, 20M orders, ~60M order items) and CPU/memory limits on every container. Each investigation starts from hypotheses read in the code, attacks them, and files every confirmed problem as a `bug` issue with before/after numbers.
+
+| Investigation                                                                                                              | Verdict                                                                                                                 | Findings                                                                                                                                                                                                                                                                                           |
+| -------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [Data volume, no load](docs/stress/data-volume.md) ([#75](https://github.com/lcs-franco/scalable-ecommerce-api/issues/75)) | Broken: every list read is a full scan; 36 sequential requests took `product-service` down for 30+ min with no recovery | [#116](https://github.com/lcs-franco/scalable-ecommerce-api/issues/116), [#117](https://github.com/lcs-franco/scalable-ecommerce-api/issues/117), [#118](https://github.com/lcs-franco/scalable-ecommerce-api/issues/118), [#119](https://github.com/lcs-franco/scalable-ecommerce-api/issues/119) |
 
 ## Known limitations and next steps
 
