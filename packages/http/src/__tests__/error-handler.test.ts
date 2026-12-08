@@ -114,6 +114,22 @@ describe('registerErrorHandler', () => {
     })
   })
 
+  it('maps a query cancelled by the statement timeout to 503 QUERY_TIMEOUT', async () => {
+    app = await createTestApp(() =>
+      Object.assign(new Error('canceling statement due to statement timeout'), {
+        code: '57014',
+      }),
+    )
+
+    const res = await app.inject({ method: 'GET', url: '/boom' })
+
+    expect(res.statusCode).toBe(503)
+    expect(res.json()).toEqual({
+      error: 'QUERY_TIMEOUT',
+      message: 'The database query took too long, retry later',
+    })
+  })
+
   it('maps an unknown error to 500 and logs it', async () => {
     app = await createTestApp(() => new Error('database exploded'))
 

@@ -14,11 +14,16 @@ import {
 let app: FastifyInstance
 let redis: Redis
 let upstreams: Upstreams
+let upstreamCalls: string[]
 let closeUpstreams: () => Promise<unknown>
 
 beforeAll(async () => {
   redis = createRedis()
-  ;({ upstreams, close: closeUpstreams } = await startUpstreams())
+  ;({
+    upstreams,
+    calls: upstreamCalls,
+    close: closeUpstreams,
+  } = await startUpstreams())
   app = await createTestApp({ redis, upstreams })
 })
 
@@ -194,6 +199,15 @@ describe('upstream failures', () => {
 
     expect(res.statusCode).toBe(502)
     expect(res.json()).toMatchObject({ error: 'BAD_GATEWAY' })
+  })
+
+  it('passes an upstream 503 through without retrying it', async () => {
+    const url = '/products?status=503&case=no-retry'
+
+    const res = await app.inject({ method: 'GET', url: `/api${url}` })
+
+    expect(res.statusCode).toBe(503)
+    expect(upstreamCalls.filter((call) => call === url)).toHaveLength(1)
   })
 
   it('returns 504 when the upstream times out', async () => {

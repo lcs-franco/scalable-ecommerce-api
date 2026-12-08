@@ -23,7 +23,7 @@ export interface IEcho {
   body: string
 }
 
-async function startEchoServer(upstream: UpstreamName) {
+async function startEchoServer(upstream: UpstreamName, calls: string[]) {
   const server = Fastify()
 
   server.removeAllContentTypeParsers()
@@ -31,7 +31,13 @@ async function startEchoServer(upstream: UpstreamName) {
     done(null, body),
   )
   server.all('/*', async (request, reply) => {
-    const { delayMs } = request.query as { delayMs?: string }
+    const { delayMs, status } = request.query as {
+      delayMs?: string
+      status?: string
+    }
+
+    calls.push(request.url)
+
     if (delayMs) await new Promise((r) => setTimeout(r, Number(delayMs)))
 
     const echo: IEcho = {
@@ -42,7 +48,7 @@ async function startEchoServer(upstream: UpstreamName) {
       body: (request.body as string | undefined) ?? '',
     }
 
-    return reply.status(200).send(echo)
+    return reply.status(status ? Number(status) : 200).send(echo)
   })
   await server.listen({ port: 0, host: '127.0.0.1' })
   const { port } = server.server.address() as { port: number }
@@ -51,13 +57,16 @@ async function startEchoServer(upstream: UpstreamName) {
 }
 
 export async function startUpstreams() {
-  const started = await Promise.all(UPSTREAM_NAMES.map(startEchoServer))
+  const calls: string[] = []
+  const started = await Promise.all(
+    UPSTREAM_NAMES.map((name) => startEchoServer(name, calls)),
+  )
   const upstreams = Object.fromEntries(
     UPSTREAM_NAMES.map((name, i) => [name, started[i].url]),
   ) as Upstreams
   const close = () => Promise.all(started.map(({ server }) => server.close()))
 
-  return { upstreams, close }
+  return { upstreams, calls, close }
 }
 
 export function createRedis() {

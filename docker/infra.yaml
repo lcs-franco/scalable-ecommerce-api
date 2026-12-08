@@ -3,6 +3,8 @@ name: ecommerce
 services:
   postgres:
     image: postgres:16-alpine
+    # Stops a query whose client died (service restart, crash) instead of running it to the end
+    command: ['postgres', '-c', 'client_connection_check_interval=10s']
     ports:
       - ${POSTGRES_PORT:-5432}:5432
     environment:

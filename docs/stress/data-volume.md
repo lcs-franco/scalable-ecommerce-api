@@ -73,12 +73,12 @@ The isolated runs show the same effect at small scale: after a single `offset=10
 
 Each confirmed problem has its own `bug` issue (fix, regression test, re-run of this attack). The baseline is what a fix is measured against. The "After" column is filled in when the fix lands.
 
-| Problem                                                  | Issue                                                                   | Baseline (this run)                                                          | After                                                                                                               |
-| -------------------------------------------------------- | ----------------------------------------------------------------------- | ---------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| Abandoned queries hold the pool and Postgres after a 504 | [#116](https://github.com/lcs-franco/scalable-ecommerce-api/issues/116) | 34/36 sequential requests → 504; `product-service` down 30+ min, no recovery |                                                                                                                     |
-| No secondary indexes: every list read scans its table    | [#117](https://github.com/lcs-franco/scalable-ecommerce-api/issues/117) | product list 4.6 s, category 4.3 s, user orders 2.7 s, order detail 4.0 s    | product list 0.86 s (count), category 10 ms, user orders 7–15 ms, order detail 7 ms ([details](#after-117-indexes)) |
-| Product search scans every description                   | [#118](https://github.com/lcs-franco/scalable-ecommerce-api/issues/118) | 253–291 s in Postgres per query, always 504 at the gateway                   |                                                                                                                     |
-| OFFSET pagination falls off a cliff                      | [#119](https://github.com/lcs-franco/scalable-ecommerce-api/issues/119) | products offset 10k: 48.5 s, 1M: 52.1 s; orders offset 1M: 25.6 s            |                                                                                                                     |
+| Problem                                                  | Issue                                                                   | Baseline (this run)                                                          | After                                                                                                                            |
+| -------------------------------------------------------- | ----------------------------------------------------------------------- | ---------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| Abandoned queries hold the pool and Postgres after a 504 | [#116](https://github.com/lcs-franco/scalable-ecommerce-api/issues/116) | 34/36 sequential requests → 504; `product-service` down 30+ min, no recovery | each slow request: one 503 at 8.0 s; fast cases unaffected; Postgres idle 1 s after k6 ([details](#after-116-statement-timeout)) |
+| No secondary indexes: every list read scans its table    | [#117](https://github.com/lcs-franco/scalable-ecommerce-api/issues/117) | product list 4.6 s, category 4.3 s, user orders 2.7 s, order detail 4.0 s    | product list 0.86 s (count), category 10 ms, user orders 7–15 ms, order detail 7 ms ([details](#after-117-indexes))              |
+| Product search scans every description                   | [#118](https://github.com/lcs-franco/scalable-ecommerce-api/issues/118) | 253–291 s in Postgres per query, always 504 at the gateway                   |                                                                                                                                  |
+| OFFSET pagination falls off a cliff                      | [#119](https://github.com/lcs-franco/scalable-ecommerce-api/issues/119) | products offset 10k: 48.5 s, 1M: 52.1 s; orders offset 1M: 25.6 s            |                                                                                                                                  |
 
 ### After #117: indexes
 
@@ -109,6 +109,23 @@ Index builds, timed one by one with `CREATE INDEX` in a rolled-back transaction 
 | `order_items (order_id)`                     | 50.6 s | 1.0 GB |
 
 The migration runs when the service boots. `product-service` was healthy 26 s after its container started; `order-service` took 2 min 12 s and was marked `unhealthy` at 62 s (healthcheck `start_period` 10 s + 10 retries × 5 s), then `healthy` when the migration ended. The `seed` snapshot predates the indexes, so every `restore.sh` builds them again at boot.
+
+### After #116: statement timeout
+
+Re-run on 2026-12-08 with [#122](https://github.com/lcs-franco/scalable-ecommerce-api/pull/122) on top of the #117 indexes: `SEED_SCALE=1 stress/scripts/attack.sh data-volume -e DATA_VOLUME_ROUNDS=3`, all 12 cases, 36 requests one at a time, `pg_stat_activity` sampled every 2 s.
+
+|                                                | Baseline                              | #122 first try         | #122 final                     |
+| ---------------------------------------------- | ------------------------------------- | ---------------------- | ------------------------------ |
+| Slow request (search, `offset=1000000`)        | 504 at 10.5 s                         | 60 s, k6's own timeout | 503 `QUERY_TIMEOUT` at 8.0 s   |
+| `product-service` calls per slow request       | 1, its query kept running for minutes | 11                     | 1                              |
+| Fast cases (`product-by-id`, `order-by-id`, …) | 504, behind the abandoned queries     | 7–50 ms                | 7–50 ms                        |
+| Active queries on `product_db` after k6 stops  | 10–11 for 30+ min                     | 4–7, idle ~15 s later  | none at the first sample (1 s) |
+
+The 9 failures of the final run are the 3 slow cases × 3 rounds, each a single 503. They stay slow until #118 and #119; #116 only keeps them from taking the rest down.
+
+The first try exposed the gateway: `@fastify/reply-from` retries a GET that gets a 503 up to 10 times (`maxRetriesOn503`, default 10, and `0` falls back to 10). Each retry ran the 8 s query again, about 88 s of Postgres per abandoned request instead of 8 s, and the gateway's 10 s timeout never fired because every attempt ended before it. The gateway now disables reply-from's retries (`retryDelay: () => null`).
+
+`client_connection_check_interval=10s`: a `SELECT pg_sleep(120)` whose client container was killed was gone from `pg_stat_activity` 7 s later.
 
 ## Reproduce
 

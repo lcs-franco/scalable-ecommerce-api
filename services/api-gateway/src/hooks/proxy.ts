@@ -65,6 +65,8 @@ export async function registerProxy(
 
         return reply.from(`${base}${request.url.slice(prefix.length)}`, {
           timeout: opts.timeoutMs,
+          // reply-from retries a GET 503 up to 10 times (`maxRetriesOn503: 0` falls back to 10), multiplying the database work of a request the service already gave up on
+          retryDelay: () => null,
           rewriteRequestHeaders: (_req, headers) =>
             forwardedHeaders(headers, request),
           onResponse: (_request, reply, res) => {

@@ -1,8 +1,9 @@
-import { baseConfig, jwtSecret } from '@ecommerce/service'
+import { baseConfig, dbStatementTimeoutMs, jwtSecret } from '@ecommerce/service'
 import { z } from 'zod'
 
 const baseSchema = baseConfig({ port: 3005 }).extend({
   DATABASE_URL: z.string().url(),
+  DB_STATEMENT_TIMEOUT_MS: dbStatementTimeoutMs,
   JWT_SECRET: jwtSecret,
   KAFKA_BROKER: z.string().default('localhost:9092'),
 })

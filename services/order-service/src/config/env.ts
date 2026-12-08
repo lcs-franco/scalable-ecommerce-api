@@ -1,5 +1,6 @@
 import {
   baseConfig,
+  dbStatementTimeoutMs,
   internalServiceToken,
   jwtSecret,
   loadConfig,
@@ -9,6 +10,7 @@ import { z } from 'zod'
 export const config = loadConfig(
   baseConfig({ port: 3004 }).extend({
     DATABASE_URL: z.string().url(),
+    DB_STATEMENT_TIMEOUT_MS: dbStatementTimeoutMs,
     JWT_SECRET: jwtSecret,
     KAFKA_BROKER: z.string().default('localhost:9092'),
     CART_SERVICE_URL: z.string().url(),

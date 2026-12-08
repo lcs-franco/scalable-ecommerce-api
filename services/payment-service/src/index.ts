@@ -41,7 +41,12 @@ function createProcessor(log: Logger): IPaymentProcessor {
 const name = 'payment-service'
 
 await runService({ name, config }, async ({ log, onClose, afterListen }) => {
-  const { db, pool } = createDb({ url: config.DATABASE_URL, schema, log })
+  const { db, pool } = createDb({
+    url: config.DATABASE_URL,
+    schema,
+    log,
+    statementTimeoutMs: config.DB_STATEMENT_TIMEOUT_MS,
+  })
 
   onClose('postgres', () => pool.end())
   observePgPool(pool)

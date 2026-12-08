@@ -10,14 +10,19 @@ export interface ICreateDbOptions<TSchema extends Record<string, unknown>> {
   url: string
   schema: TSchema
   log: IPoolErrorLog
+  statementTimeoutMs?: number
 }
 
 export function createDb<TSchema extends Record<string, unknown>>({
   url,
   schema,
   log,
+  statementTimeoutMs,
 }: ICreateDbOptions<TSchema>) {
-  const pool = new pg.Pool({ connectionString: url })
+  const pool = new pg.Pool({
+    connectionString: url,
+    statement_timeout: statementTimeoutMs,
+  })
 
   // Unhandled, pg's idle-client 'error' event crashes the process; the pool already discards that client.
   pool.on('error', (err) => {
@@ -37,5 +42,14 @@ export async function runMigrations(
   db: Database<Record<string, unknown>>,
   migrationsFolder: string,
 ) {
-  await migrate(db, { migrationsFolder })
+  const client = await db.$client.connect()
+
+  try {
+    await client.query('SET statement_timeout = 0')
+
+    await migrate(drizzle(client), { migrationsFolder })
+  } finally {
+    // Destroyed rather than released, so the pool never hands out a connection without the timeout
+    client.release(true)
+  }
 }
