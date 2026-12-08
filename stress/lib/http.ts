@@ -9,6 +9,8 @@ export interface IApiRequest {
   query?: Record<string, string | number>
   body?: unknown
   token?: string
+  // Extra tags, e.g. to split one route into the cases a scenario compares
+  tags?: Record<string, string>
 }
 
 function pathOf({ route, params = {} }: IApiRequest) {
@@ -44,7 +46,7 @@ function toRequest(request: IApiRequest): ObjectBatchRequest {
     method: request.method,
     url: `${BASE_URL}${pathOf(request)}${queryOf(request)}`,
     body: request.body === undefined ? undefined : JSON.stringify(request.body),
-    params: { headers, tags: { name: request.route } },
+    params: { headers, tags: { ...request.tags, name: request.route } },
   }
 }
 

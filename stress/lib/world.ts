@@ -20,7 +20,10 @@ export const USERS = size(__ENV.SEED_USERS, 2_000_000, FIRST_PLAIN_USER)
 export const HOT_PRODUCT = 0
 export const PASSWORD = 'stress-password'
 
-export function uuid(kind: 'product' | 'user', n: number) {
+export function uuid(
+  kind: 'product' | 'user' | 'category' | 'order',
+  n: number,
+) {
   const hex = crypto.md5(`${kind}:${n}`, 'hex')
 
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`

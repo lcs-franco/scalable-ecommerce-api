@@ -43,6 +43,9 @@ SEED_SCALE=1 stress/scripts/attack.sh smoke
 # Extra arguments go to `k6 run`
 SEED_SCALE=1 stress/scripts/attack.sh smoke --quiet --no-color
 
+# Query plans of the API's reads: EXPLAIN (ANALYZE, BUFFERS) into results/explain-<db>-<timestamp>.txt
+stress/scripts/explain.sh
+
 # Only the invariants, for a run started at <timestamp> with the hot product at <stock>
 stress/scripts/verify.sh --since '<timestamp>' --hot-initial <stock>
 ```
@@ -62,16 +65,18 @@ At full scale `verify.sh` takes ~10 s (it scans `products`, `orders` and `order_
 
 A scenario is a file in `scenarios/` that declares its executors (always open model: `constant-arrival-rate` or `ramping-arrival-rate`, so overload shows up as latency and errors), its thresholds and `handleSummary`. It sends every request through `lib/http.ts`, which tags `name` with the route template (`/api/products/:id`).
 
-| Scenario    | Traffic                                                                                                             |
-| ----------- | ------------------------------------------------------------------------------------------------------------------- |
-| `smoke`     | 1 iteration/s for 1 min: list products, open one, add it to the cart, check out (fake processor)                    |
-| `calibrate` | The smoke journey ramping from 1 to `CALIBRATE_MAX_RATE` iterations/s over 5 min, to find where the limits saturate |
+| Scenario      | Traffic                                                                                                                                                                                           |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `smoke`       | 1 iteration/s for 1 min: list products, open one, add it to the cart, check out (fake processor)                                                                                                  |
+| `calibrate`   | The smoke journey ramping from 1 to `CALIBRATE_MAX_RATE` iterations/s over 5 min, to find where the limits saturate                                                                               |
+| `data-volume` | 1 VU, one request at a time: every read the API serves (lists, deep offsets, categories, search, order histories, details), each tagged `case:<name>` ([write-up](../docs/stress/data-volume.md)) |
 
 `lib/`:
 
-- `auth.ts`: `loginUsers()` logs in `K6_USERS` users from user 111 in `setup()` (whales 0–9 and seeded carts 10–110 stay out); `vuSession()` gives each VU its own user, so a scenario's `maxVUs` must not exceed `K6_USERS`. Tokens last 15 minutes and are not refreshed.
+- `auth.ts`: `loginUsers()` logs in `K6_USERS` users from user 111 in `setup()` (whales 0–9 and seeded carts 10–110 stay out); `vuSession()` gives each VU its own user, so a scenario's `maxVUs` must not exceed `K6_USERS`. Tokens last 15 minutes and are not refreshed. `login(email)` logs in one given user (a whale, the admin).
 - `world.ts`: world size from `SEED_*`, ids as in `seed/common.sql`, `pickProduct()` with the seed's popularity, the hot product excluded unless `{ includeHot: true }`.
 - `thresholds.ts`: per-route p95/p99 plus error-rate thresholds and the defaults.
+- `http.ts`: `send()` / `sendBatch()`; a request's `tags` are added to its metrics, next to `name`.
 - `summary.ts`: prints the summary and writes `results/<scenario>-<timestamp>.json` (gitignored).
 - `toxics.ts`: `addToxic()`, `removeToxic()`, `setProxyEnabled()` and `clearFaults()` against the Toxiproxy API, for the [faults](#faults) a scenario injects.
 
@@ -83,6 +88,7 @@ A scenario is a file in `scenarios/` that declares its executors (always open mo
 | `K6_USERS`                                    | `200`         | Users logged in by `setup()`                                                   |
 | `CALIBRATE_MAX_RATE`                          | `100`         | Final rate of `calibrate` (pass it as `-e CALIBRATE_MAX_RATE=…`)               |
 | `VERIFY_TIMEOUT`                              | `60`          | Seconds `verify.sh` waits for the run to settle                                |
+| `DATA_VOLUME_CASES` / `_ROUNDS`               | all / `3`     | Cases `data-volume` runs (comma-separated) and how many times                  |
 | `RATE_LIMIT_ANONYMOUS` / `_AUTHENTICATED`     | `1000000`     | Gateway limits per minute (`stress.env`); the limiter stays in the path        |
 | `PAYMENT_PROCESSOR`                           | `fake`        | Payment processor (`stress.env`); `stripe` sends checkouts to Stripe test mode |
 | `FAKE_PAYMENT_LATENCY_MS` / `_JITTER_MS`      | `200` / `100` | Fake processor delay: latency plus a uniform random share of the jitter        |
