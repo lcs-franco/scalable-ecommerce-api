@@ -77,7 +77,7 @@ Each confirmed problem has its own `bug` issue (fix, regression test, re-run of 
 | -------------------------------------------------------- | ----------------------------------------------------------------------- | ---------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
 | Abandoned queries hold the pool and Postgres after a 504 | [#116](https://github.com/lcs-franco/scalable-ecommerce-api/issues/116) | 34/36 sequential requests → 504; `product-service` down 30+ min, no recovery | each slow request: one 503 at 8.0 s; fast cases unaffected; Postgres idle 1 s after k6 ([details](#after-116-statement-timeout)) |
 | No secondary indexes: every list read scans its table    | [#117](https://github.com/lcs-franco/scalable-ecommerce-api/issues/117) | product list 4.6 s, category 4.3 s, user orders 2.7 s, order detail 4.0 s    | product list 0.86 s (count), category 10 ms, user orders 7–15 ms, order detail 7 ms ([details](#after-117-indexes))              |
-| Product search scans every description                   | [#118](https://github.com/lcs-franco/scalable-ecommerce-api/issues/118) | 253–291 s in Postgres per query, always 504 at the gateway                   |                                                                                                                                  |
+| Product search scans every description                   | [#118](https://github.com/lcs-franco/scalable-ecommerce-api/issues/118) | 253–291 s in Postgres per query, always 504 at the gateway                   | common word 28 ms; no-match 221 ms ([details](#after-118-full-text-search))                                                      |
 | OFFSET pagination falls off a cliff                      | [#119](https://github.com/lcs-franco/scalable-ecommerce-api/issues/119) | products offset 10k: 48.5 s, 1M: 52.1 s; orders offset 1M: 25.6 s            | page 1 44 ms; deep pages ~36 ms each at any depth, row 1M included ([details](#after-119-keyset-pagination))                     |
 
 ### After #117: indexes
@@ -109,6 +109,21 @@ Index builds, timed one by one with `CREATE INDEX` in a rolled-back transaction 
 | `order_items (order_id)`                     | 50.6 s | 1.0 GB |
 
 The migration runs when the service boots. `product-service` was healthy 26 s after its container started; `order-service` took 2 min 12 s and was marked `unhealthy` at 62 s (healthcheck `start_period` 10 s + 10 retries × 5 s), then `healthy` when the migration ended. The `seed` snapshot predates the indexes, so every `restore.sh` builds them again at boot.
+
+### After #118: full-text search
+
+Re-run on 2026-12-08 with [#125](https://github.com/lcs-franco/scalable-ecommerce-api/pull/125) on top of #116, #117 and #119: `DATA_VOLUME_ROUNDS=3`, the two search cases. Search is now `to_tsvector('simple', name || ' ' || description) @@ websearch_to_tsquery('simple', q)`, served by a GIN expression index.
+
+| Case                       | Baseline (`ILIKE`) | Full-text only | Full-text + fallback |
+| -------------------------- | ------------------ | -------------- | -------------------- |
+| `search-common` (`kakaka`) | 291 s              | 40 ms          | 28 ms                |
+| `search-no-match`          | 253 s              | 503 at 8 s     | 221 ms               |
+
+Postgres has two plans for `… ORDER BY created_at, id LIMIT n` with a full-text filter. Walking the `created_at` index and computing `to_tsvector` per row stops after `n` matches: instant for a common word, a scan of all 5M products for a word that matches nothing. The GIN index finds a rare word at once (14 ms with the plan forced) but has to sort millions of rows for a common one. The planner picks by its estimate of matching rows, and for a word missing from the column statistics it assumes 0.5% of the table (25k rows), which always favours the walk. The seed's vocabulary is 500 words, all frequent, so every unknown word gets that estimate. `ANALYZE products` (24 s) fixed the estimate for `kakaka` (5M) but not for unknown words.
+
+So search tries the walk first, inside a savepoint with a 200 ms `statement_timeout`, and on a timeout retries with `enable_indexscan = off`, which leaves the GIN bitmap. The two regimes are complementary: a walk that outlives 200 ms means a rare word, and a rare word has few rows to sort.
+
+The GIN index (1.8 GB) took 1 h 06 min to build at full scale. The migration runs at boot, so `product-service` stayed `unhealthy` and product writes were blocked for that hour; retake the `seed` snapshot after merging.
 
 ### After #119: keyset pagination
 
