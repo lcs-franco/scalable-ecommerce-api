@@ -78,7 +78,7 @@ Each confirmed problem has its own `bug` issue (fix, regression test, re-run of 
 | Abandoned queries hold the pool and Postgres after a 504 | [#116](https://github.com/lcs-franco/scalable-ecommerce-api/issues/116) | 34/36 sequential requests → 504; `product-service` down 30+ min, no recovery | each slow request: one 503 at 8.0 s; fast cases unaffected; Postgres idle 1 s after k6 ([details](#after-116-statement-timeout)) |
 | No secondary indexes: every list read scans its table    | [#117](https://github.com/lcs-franco/scalable-ecommerce-api/issues/117) | product list 4.6 s, category 4.3 s, user orders 2.7 s, order detail 4.0 s    | product list 0.86 s (count), category 10 ms, user orders 7–15 ms, order detail 7 ms ([details](#after-117-indexes))              |
 | Product search scans every description                   | [#118](https://github.com/lcs-franco/scalable-ecommerce-api/issues/118) | 253–291 s in Postgres per query, always 504 at the gateway                   |                                                                                                                                  |
-| OFFSET pagination falls off a cliff                      | [#119](https://github.com/lcs-franco/scalable-ecommerce-api/issues/119) | products offset 10k: 48.5 s, 1M: 52.1 s; orders offset 1M: 25.6 s            |                                                                                                                                  |
+| OFFSET pagination falls off a cliff                      | [#119](https://github.com/lcs-franco/scalable-ecommerce-api/issues/119) | products offset 10k: 48.5 s, 1M: 52.1 s; orders offset 1M: 25.6 s            | page 1 44 ms; deep pages ~36 ms each at any depth, row 1M included ([details](#after-119-keyset-pagination))                     |
 
 ### After #117: indexes
 
@@ -109,6 +109,23 @@ Index builds, timed one by one with `CREATE INDEX` in a rolled-back transaction 
 | `order_items (order_id)`                     | 50.6 s | 1.0 GB |
 
 The migration runs when the service boots. `product-service` was healthy 26 s after its container started; `order-service` took 2 min 12 s and was marked `unhealthy` at 62 s (healthcheck `start_period` 10 s + 10 retries × 5 s), then `healthy` when the migration ended. The `seed` snapshot predates the indexes, so every `restore.sh` builds them again at boot.
+
+### After #119: keyset pagination
+
+Re-run on 2026-12-08 with [#124](https://github.com/lcs-franco/scalable-ecommerce-api/pull/124) on top of #116 and #117: `DATA_VOLUME_ROUNDS=1`, only the list cases. Lists now take `?cursor=` and answer `{ items, nextCursor }`: no `offset`, no `total`, no `count(*)`. The deep-offset cases became walks: `list-walk-10k` follows `nextCursor` for 100 pages and `list-walk-1m` for 10,000 pages, at `limit=100` (the baseline used `limit=20`, so compare per page, not per row). 10,109 requests, none failed.
+
+| Case                              | Baseline | After #117 | After #119                |
+| --------------------------------- | -------- | ---------- | ------------------------- |
+| `list-page-1`                     | 4.6 s    | 857 ms     | 44 ms                     |
+| `admin-orders`                    | 4.3 s    | 2.07 s     | 8 ms                      |
+| `monster-category`                | 3.4 s    | 403 ms     | 12 ms                     |
+| `normal-category`                 | 4.3 s    | 10 ms      | 8 ms                      |
+| `whale-orders`                    | 2.7 s    | 15 ms      | 29 ms                     |
+| `regular-orders`                  | 2.7 s    | 7 ms       | 9 ms                      |
+| Page at row 10k (`offset=10000`)  | 48.5 s   | 2.5 s      | 49 ms per page (median)   |
+| Page at row 1M (`offset=1000000`) | 52.1 s   | > 8 s      | 36 ms per page, p95 83 ms |
+
+Without the count, the 1–2 s floor of every unfiltered page is gone, and a page near row 1M costs what page 1 costs.
 
 ### After #116: statement timeout
 
