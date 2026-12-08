@@ -31,4 +31,6 @@ Mechanical rules belong to lint (`pnpm lint`); this file holds only the judgemen
 
 ## Gateway
 
+- A change to the status a service returns names what each hop on the path (the gateway proxy, service clients) does with that status: retry, map or pass through.
+
 - Add every new client-facing route to the gateway allowlist in `services/api-gateway/src/routes/table.ts` ([CLAUDE.md](CLAUDE.md#communication-patterns)).
