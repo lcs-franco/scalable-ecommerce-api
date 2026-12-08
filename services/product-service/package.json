@@ -7,7 +7,7 @@
     "dev": "tsx watch src/index.ts",
     "db:generate": "drizzle-kit generate",
     "build": "tsc",
-    "test": "vitest run"
+    "test": "flock ${TMPDIR:-/tmp}/ecommerce-tests.lock vitest run"
   },
   "dependencies": {
     "@ecommerce/auth": "workspace:*",
