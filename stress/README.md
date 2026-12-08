@@ -104,6 +104,10 @@ FAKE_PAYMENT_LATENCY_MS=3000 docker compose -f stress/compose.yaml up -d payment
 
 An attack leaves its orders, payments and stock changes behind, and the invariants only look at the run's own orders, so runs can follow each other. Restore (`scripts/restore.sh`, then `up cart-seed`) before an attack whose hypothesis depends on the seeded state: the hot product's stock (or reset only it with `seed/reset-hot.sql`), a user's order count, or popular products running out of stock after many runs. `scripts/check.sh` checks the seed, so it fails after any attack until a restore.
 
+- Retake the `seed` snapshot (`scripts/restore.sh`, boot the services so their migrations run, then `scripts/snapshot.sh`; ~8 min) after merging a migration that takes long at full scale. Otherwise every restore runs it again at boot: the #117 indexes kept `order-service` `unhealthy` for 2 min and broke `depends_on`.
+- A restore copies the whole data directory, `postgresql.auto.conf` included: settings from `ALTER SYSTEM` travel with snapshots and vanish on restore. Postgres flags that must always hold go in `command` (`infra.override.yaml`).
+- Run `docker compose -f stress/compose.yaml up` from the main checkout: from a git worktree, bind mounts point into the worktree and break once it is removed.
+
 ### Smoke world
 
 `SEED_SCALE=0.001` in its own compose project seeds in about a minute and keeps the full-scale volumes untouched (stop the full world first, the host ports are the same):
