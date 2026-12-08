@@ -4,9 +4,14 @@ import {
   keysetAfter,
   toPage,
 } from '@ecommerce/db'
-import { and, eq, gte, ilike, or, sql } from 'drizzle-orm'
+import { and, eq, gte, sql } from 'drizzle-orm'
 import type { Db } from '../db/index.js'
-import { categories, products, stockRestorations } from '../db/schema.js'
+import {
+  categories,
+  products,
+  productSearchVector,
+  stockRestorations,
+} from '../db/schema.js'
 import { InsufficientStock, ProductNotFound } from '../errors/index.js'
 
 interface IListOptions {
@@ -30,10 +35,8 @@ export function createProductService(db: Db) {
     }
 
     if (opts.q) {
-      const pattern = `%${opts.q}%`
-
       conditions.push(
-        or(ilike(products.name, pattern), ilike(products.description, pattern)),
+        sql`${productSearchVector(products)} @@ websearch_to_tsquery('simple', ${opts.q})`,
       )
     }
 

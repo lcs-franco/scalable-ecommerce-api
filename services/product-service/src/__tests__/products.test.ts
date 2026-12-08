@@ -1,5 +1,13 @@
 import { sql } from 'drizzle-orm'
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+} from 'vitest'
 import { products } from '../db/schema.js'
 import { adminToken, cleanDb, createTestApp, userToken } from './helpers.js'
 
@@ -163,15 +171,17 @@ describe('product routes', () => {
         ['p4', 'p5'],
         ['p6', 'p7'],
       ])
-      expect(await listAllPages(app, 'limit=1&q=wire')).toEqual([
+      expect(await listAllPages(app, 'limit=1&q=wired')).toEqual([
         ['p1'],
         ['p2'],
         ['p3'],
         ['p4'],
-        ['p5'],
         ['p6'],
         ['p7'],
       ])
+      expect(
+        await listAllPages(app, `limit=2&q=wired&categoryId=${category.id}`),
+      ).toEqual([['p1', 'p2'], ['p4', 'p6'], ['p7']])
       expect(await listAllPages(app, 'limit=2&q=wireless')).toEqual([['p5']])
     })
 
@@ -225,20 +235,67 @@ describe('product routes', () => {
       expect(res.json().items).toHaveLength(1)
       expect(res.json().items[0].name).toBe('In Cat1')
     })
+  })
 
-    it('should search by q param', async () => {
-      const category = await createCategory(app)
-
-      await createProduct(app, category.id, { name: 'Wireless Headphones' })
-      await createProduct(app, category.id, { name: 'USB Cable' })
-
+  describe('GET /products?q=', () => {
+    async function search(q: string) {
       const res = await app.inject({
         method: 'GET',
-        url: '/products?q=wireless',
+        url: `/products?q=${encodeURIComponent(q)}`,
       })
 
-      expect(res.json().items).toHaveLength(1)
-      expect(res.json().items[0].name).toBe('Wireless Headphones')
+      expect(res.statusCode).toBe(200)
+
+      return res
+        .json()
+        .items.map((item: { name: string }) => item.name)
+        .sort()
+    }
+
+    beforeEach(async () => {
+      const category = await createCategory(app)
+
+      await createProduct(app, category.id, {
+        name: 'Wireless Headphones',
+        description: 'Over-ear, blue, noise cancelling',
+      })
+      await createProduct(app, category.id, {
+        name: 'Running Shoes',
+        description: 'Light shoes in blue mesh',
+      })
+      await createProduct(app, category.id, {
+        name: 'Kakaka Lamp',
+        description: 'A desk lamp',
+      })
+    })
+
+    it('should match a word in the name', async () => {
+      expect(await search('headphones')).toEqual(['Wireless Headphones'])
+    })
+
+    it('should match a word in the description', async () => {
+      expect(await search('mesh')).toEqual(['Running Shoes'])
+    })
+
+    it('should require every word', async () => {
+      expect(await search('blue')).toEqual([
+        'Running Shoes',
+        'Wireless Headphones',
+      ])
+      expect(await search('blue shoes')).toEqual(['Running Shoes'])
+    })
+
+    it('should not match part of a word', async () => {
+      expect(await search('kak')).toEqual([])
+      expect(await search('kakaka')).toEqual(['Kakaka Lamp'])
+    })
+
+    it('should ignore case', async () => {
+      expect(await search('KAKAKA lamp')).toEqual(['Kakaka Lamp'])
+    })
+
+    it('should return no products for a query of only operators and punctuation', async () => {
+      expect(await search('-" & | ! ( ) :*')).toEqual([])
     })
   })
 

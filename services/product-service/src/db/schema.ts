@@ -1,12 +1,24 @@
+import { type SQL, sql } from 'drizzle-orm'
 import {
   index,
   integer,
+  type PgColumn,
   pgTable,
   text,
   timestamp,
   uuid,
   varchar,
 } from 'drizzle-orm/pg-core'
+
+interface ISearchableColumns {
+  name: PgColumn
+  description: PgColumn
+}
+
+// The search query must repeat this exact expression, or Postgres cannot use the index
+export function productSearchVector(columns: ISearchableColumns): SQL {
+  return sql`to_tsvector('simple', ${columns.name} || ' ' || ${columns.description})`
+}
 
 export const categories = pgTable('categories', {
   id: uuid('id').defaultRandom().primaryKey(),
@@ -46,6 +58,7 @@ export const products = pgTable(
       table.createdAt,
       table.id,
     ),
+    index('products_search_idx').using('gin', productSearchVector(table)),
   ],
 )
 
