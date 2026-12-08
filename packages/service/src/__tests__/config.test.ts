@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 import {
   baseConfig,
+  dbStatementTimeoutMs,
   internalServiceToken,
   jwtSecret,
   loadConfig,
@@ -11,6 +12,7 @@ const schema = baseConfig({ port: 3001 }).extend({
   JWT_SECRET: jwtSecret,
   INTERNAL_SERVICE_TOKEN: internalServiceToken,
   DATABASE_URL: z.string().url(),
+  DB_STATEMENT_TIMEOUT_MS: dbStatementTimeoutMs,
 })
 
 const validEnv = {
@@ -27,6 +29,20 @@ describe('baseConfig', () => {
       LOG_LEVEL: 'info',
       LOG_FORMAT: 'json',
     })
+  })
+
+  it('should default the statement timeout below the gateway timeout and read it from the env', () => {
+    expect(schema.parse(validEnv)).toMatchObject({
+      DB_STATEMENT_TIMEOUT_MS: 8000,
+    })
+
+    expect(
+      schema.parse({ ...validEnv, DB_STATEMENT_TIMEOUT_MS: '2500' }),
+    ).toMatchObject({ DB_STATEMENT_TIMEOUT_MS: 2500 })
+
+    expect(() =>
+      schema.parse({ ...validEnv, DB_STATEMENT_TIMEOUT_MS: '0' }),
+    ).toThrow()
   })
 
   it('should accept the pretty log format and reject unknown ones', () => {

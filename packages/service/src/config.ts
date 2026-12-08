@@ -9,6 +9,13 @@ export const internalServiceToken = z
   .string()
   .min(16, 'INTERNAL_SERVICE_TOKEN must be at least 16 characters')
 
+// Below the gateway's UPSTREAM_TIMEOUT_MS (10s), so Postgres cancels a query before the gateway gives up on it
+export const dbStatementTimeoutMs = z.coerce
+  .number()
+  .int()
+  .positive()
+  .default(8000)
+
 export function baseConfig({ port }: { port: number }) {
   return z.object({
     PORT: z.coerce.number().default(port),

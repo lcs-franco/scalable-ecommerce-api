@@ -7,16 +7,19 @@ import * as schema from '../db/schema.js'
 
 process.env.JWT_SECRET ??= 'test-secret-must-be-at-least-32-chars!'
 
-const TEST_DATABASE_URL =
+export const TEST_DATABASE_URL =
   process.env.DATABASE_URL ??
   'postgresql://ecommerce:ecommerce_dev@localhost:5432/product_db'
 
-export async function createTestApp() {
+export async function createTestApp({
+  statementTimeoutMs,
+}: { statementTimeoutMs?: number } = {}) {
   const logger = createLogger({ service: 'product-service', level: 'silent' })
   const { db, pool } = createDb({
     url: TEST_DATABASE_URL,
     schema,
     log: logger,
+    statementTimeoutMs,
   })
 
   const app = await buildApp({
