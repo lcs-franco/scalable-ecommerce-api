@@ -73,12 +73,42 @@ The isolated runs show the same effect at small scale: after a single `offset=10
 
 Each confirmed problem has its own `bug` issue (fix, regression test, re-run of this attack). The baseline is what a fix is measured against. The "After" column is filled in when the fix lands.
 
-| Problem                                                  | Issue                                                                   | Baseline (this run)                                                          | After |
-| -------------------------------------------------------- | ----------------------------------------------------------------------- | ---------------------------------------------------------------------------- | ----- |
-| Abandoned queries hold the pool and Postgres after a 504 | [#116](https://github.com/lcs-franco/scalable-ecommerce-api/issues/116) | 34/36 sequential requests → 504; `product-service` down 30+ min, no recovery |       |
-| No secondary indexes: every list read scans its table    | [#117](https://github.com/lcs-franco/scalable-ecommerce-api/issues/117) | product list 4.6 s, category 4.3 s, user orders 2.7 s, order detail 4.0 s    |       |
-| Product search scans every description                   | [#118](https://github.com/lcs-franco/scalable-ecommerce-api/issues/118) | 253–291 s in Postgres per query, always 504 at the gateway                   |       |
-| OFFSET pagination falls off a cliff                      | [#119](https://github.com/lcs-franco/scalable-ecommerce-api/issues/119) | products offset 10k: 48.5 s, 1M: 52.1 s; orders offset 1M: 25.6 s            |       |
+| Problem                                                  | Issue                                                                   | Baseline (this run)                                                          | After                                                                                                               |
+| -------------------------------------------------------- | ----------------------------------------------------------------------- | ---------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| Abandoned queries hold the pool and Postgres after a 504 | [#116](https://github.com/lcs-franco/scalable-ecommerce-api/issues/116) | 34/36 sequential requests → 504; `product-service` down 30+ min, no recovery |                                                                                                                     |
+| No secondary indexes: every list read scans its table    | [#117](https://github.com/lcs-franco/scalable-ecommerce-api/issues/117) | product list 4.6 s, category 4.3 s, user orders 2.7 s, order detail 4.0 s    | product list 0.86 s (count), category 10 ms, user orders 7–15 ms, order detail 7 ms ([details](#after-117-indexes)) |
+| Product search scans every description                   | [#118](https://github.com/lcs-franco/scalable-ecommerce-api/issues/118) | 253–291 s in Postgres per query, always 504 at the gateway                   |                                                                                                                     |
+| OFFSET pagination falls off a cliff                      | [#119](https://github.com/lcs-franco/scalable-ecommerce-api/issues/119) | products offset 10k: 48.5 s, 1M: 52.1 s; orders offset 1M: 25.6 s            |                                                                                                                     |
+
+### After #117: indexes
+
+Re-run on 2026-12-08 with the indexes of [#121](https://github.com/lcs-franco/scalable-ecommerce-api/pull/121), same world and limits, no restore since the baseline. k6: `DATA_VOLUME_ROUNDS=3`, only the cases the indexes touch, run together (no other load).
+
+| Case               | Gateway before | Gateway after | Page query in Postgres after                                       |
+| ------------------ | -------------- | ------------- | ------------------------------------------------------------------ |
+| `normal-category`  | 4.3 s          | 10 ms         | Index Scan on `(category_id, created_at, id)`                      |
+| `whale-orders`     | 2.7 s          | 15 ms         | 0.4 ms, Index Scan on `orders (user_id, created_at DESC, id DESC)` |
+| `regular-orders`   | 2.7 s          | 7 ms          | same index                                                         |
+| `order-by-id`      | 4.0 s          | 7 ms          | items by `order_items (order_id)`                                  |
+| `product-by-id`    | 4.8 ms         | 5.8 ms        | PK (unchanged)                                                     |
+| `monster-category` | 3.4 s          | 403 ms        | Index Scan; the time left is the filtered count of 2M rows         |
+| `list-page-1`      | 4.6 s          | 857 ms        | 0.5 ms, Index Only Scan; the count of 5M rows takes 1.0 s          |
+| `admin-orders`     | 4.3 s          | 2.07 s        | 3 ms, Index Scan; the count of 20M orders takes 2.2 s (Seq Scan)   |
+
+Every page query now reads its index. What is still over the 500 ms limit is the `count(*)` that runs beside it for `total`, which [#119](https://github.com/lcs-franco/scalable-ecommerce-api/issues/119) removes. With the indexes, `offset=10000` takes 2.5 s at the gateway (an index walk of 10k entries plus the count) instead of 48.5 s; `offset=1000000` still passes 8 s.
+
+Index builds, timed one by one with `CREATE INDEX` in a rolled-back transaction (warm cache, Postgres at 2 CPUs):
+
+| Index                                        | Build  | Size   |
+| -------------------------------------------- | ------ | ------ |
+| `products (created_at, id)`                  | 7.5 s  | 193 MB |
+| `products (category_id, created_at, id)`     | 12.1 s | 281 MB |
+| `orders (user_id, created_at DESC, id DESC)` | 27.9 s | 1.1 GB |
+| `orders (created_at DESC, id DESC)`          | 22.8 s | 772 MB |
+| `orders (status, created_at DESC, id DESC)`  | 28.7 s | 946 MB |
+| `order_items (order_id)`                     | 50.6 s | 1.0 GB |
+
+The migration runs when the service boots. `product-service` was healthy 26 s after its container started; `order-service` took 2 min 12 s and was marked `unhealthy` at 62 s (healthcheck `start_period` 10 s + 10 retries × 5 s), then `healthy` when the migration ended. The `seed` snapshot predates the indexes, so every `restore.sh` builds them again at boot.
 
 ## Reproduce
 
