@@ -44,7 +44,7 @@ pnpm test
 pnpm --filter @ecommerce/order-service test
 
 # Run a single test file
-cd services/user-service && npx vitest run src/__tests__/auth.test.ts
+pnpm --filter @ecommerce/user-service test src/__tests__/auth.test.ts
 
 # Generate Drizzle migrations (per service)
 pnpm --filter @ecommerce/product-service db:generate
@@ -119,6 +119,7 @@ Single Postgres container hosts 4 logical databases (`init-databases.sh` creates
 ## Testing
 
 - **Framework:** Vitest with 30s timeout, serial file execution
+- **Shared infra:** every worktree's tests hit the same Postgres/Redis/Kafka, and `cleanDb()` wipes tables. Each package's `test` script holds `flock ${TMPDIR:-/tmp}/ecommerce-tests.lock`, so runs from parallel worktrees queue; run tests through it (`pnpm test`), not a bare `vitest`.
 - **Location:** `services/*/src/__tests__/*.test.ts`
 - **Pattern:** `createTestApp()` helper builds Fastify instance with real Postgres/Redis and a `silent` logger. Events are asserted as rows in the service's `outbox` table (`outboxEvents()`). `cleanDb()` resets tables (including `outbox`) between tests.
 - **Kafka tests:** `kafka.test.ts` (and notification's `consumers.test.ts`) run the outbox relay / `setupConsumers` against the real broker with `@ecommerce/events/testing` (`createTestConsumer`, `collectEvents`). Topics are shared, so filter received events by an id the test owns. Run them against `pnpm infra`, not `pnpm dev`: the running services' consumer groups would also consume test messages.

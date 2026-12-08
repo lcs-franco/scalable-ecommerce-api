@@ -15,7 +15,7 @@
   "scripts": {
     "build": "tsc",
     "dev": "tsc --watch",
-    "test": "vitest run"
+    "test": "flock ${TMPDIR:-/tmp}/ecommerce-tests.lock vitest run"
   },
   "dependencies": {
     "@fastify/swagger": "^9.9.0",

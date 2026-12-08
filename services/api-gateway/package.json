@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "tsx watch src/index.ts",
     "build": "tsc",
-    "test": "vitest run"
+    "test": "flock ${TMPDIR:-/tmp}/ecommerce-tests.lock vitest run"
   },
   "devDependencies": {
     "@types/node": "^22.20.2",
