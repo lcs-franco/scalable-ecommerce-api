@@ -8,7 +8,7 @@ const POSTGRES_QUERY_CANCELED = '57014'
 
 export function registerErrorHandler(app: FastifyInstance) {
   app.setErrorHandler((error: FastifyError, _request, reply) => {
-    if (error instanceof ZodError) {
+    if (error instanceof ZodError || error.validation) {
       return reply.status(400).send({
         error: CommonErrorCode.VALIDATION,
         message: error.message,
