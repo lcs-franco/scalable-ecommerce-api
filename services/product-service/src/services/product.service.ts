@@ -4,7 +4,7 @@ import {
   keysetAfter,
   toPage,
 } from '@ecommerce/db'
-import { and, eq, gte, sql } from 'drizzle-orm'
+import { and, eq, gte, type SQL, sql } from 'drizzle-orm'
 import type { Db } from '../db/index.js'
 import {
   categories,
@@ -26,9 +26,21 @@ interface IOrderItem {
   quantity: number
 }
 
-export function createProductService(db: Db) {
+interface IProductServiceOptions {
+  searchWalkBudgetMs?: number
+}
+
+const DEFAULT_SEARCH_WALK_BUDGET_MS = 200
+const QUERY_CANCELED = '57014'
+
+export function createProductService(
+  db: Db,
+  {
+    searchWalkBudgetMs = DEFAULT_SEARCH_WALK_BUDGET_MS,
+  }: IProductServiceOptions = {},
+) {
   async function list(opts: IListOptions) {
-    const conditions = []
+    const conditions: SQL[] = []
 
     if (opts.categoryId) {
       conditions.push(eq(products.categoryId, opts.categoryId))
@@ -44,24 +56,46 @@ export function createProductService(db: Db) {
       conditions.push(keysetAfter(products, opts.cursor))
     }
 
-    const rows = await db
-      .select({
-        id: products.id,
-        name: products.name,
-        description: products.description,
-        price: products.price,
-        stock: products.stock,
-        categoryId: products.categoryId,
-        categoryName: categories.name,
-        createdAt: products.createdAt,
-        updatedAt: products.updatedAt,
-        cursorCreatedAt: exactCreatedAt(products.createdAt),
-      })
-      .from(products)
-      .leftJoin(categories, eq(products.categoryId, categories.id))
-      .where(and(...conditions))
-      .orderBy(products.createdAt, products.id)
-      .limit(opts.limit + 1)
+    const selectPage = (executor: Pick<Db, 'select'>) =>
+      executor
+        .select({
+          id: products.id,
+          name: products.name,
+          description: products.description,
+          price: products.price,
+          stock: products.stock,
+          categoryId: products.categoryId,
+          categoryName: categories.name,
+          createdAt: products.createdAt,
+          updatedAt: products.updatedAt,
+          cursorCreatedAt: exactCreatedAt(products.createdAt),
+        })
+        .from(products)
+        .leftJoin(categories, eq(products.categoryId, categories.id))
+        .where(and(...conditions))
+        .orderBy(products.createdAt, products.id)
+        .limit(opts.limit + 1)
+
+    if (!opts.q) return toPage(await selectPage(db), opts.limit)
+
+    // The created_at walk finds a common word at once but reads every row for a rare one; the GIN index is the reverse
+    const rows = await db.transaction(async (tx) => {
+      try {
+        return await tx.transaction(async (walk) => {
+          await walk.execute(
+            sql`SELECT set_config('statement_timeout', ${String(searchWalkBudgetMs)}, true)`,
+          )
+
+          return selectPage(walk)
+        })
+      } catch (error) {
+        if ((error as { code?: string }).code !== QUERY_CANCELED) throw error
+
+        await tx.execute(sql`SET LOCAL enable_indexscan = off`)
+
+        return selectPage(tx)
+      }
+    })
 
     return toPage(rows, opts.limit)
   }
