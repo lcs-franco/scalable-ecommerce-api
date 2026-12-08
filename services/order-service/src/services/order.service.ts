@@ -1,7 +1,13 @@
 import type { ITokenPayload } from '@ecommerce/auth'
+import {
+  exactCreatedAt,
+  type IKeysetCursor,
+  keysetBefore,
+  toPage,
+} from '@ecommerce/db'
 import { Topics } from '@ecommerce/events'
 import { enqueue, type OutboxDb } from '@ecommerce/events/outbox'
-import { and, desc, eq, sql } from 'drizzle-orm'
+import { and, desc, eq, getTableColumns } from 'drizzle-orm'
 import type { createCartClient } from '../clients/cart.client.js'
 import type { createProductClient } from '../clients/product.client.js'
 import { saga } from '../config/saga.js'
@@ -12,7 +18,7 @@ import { InvalidStatusTransition, OrderNotFound } from '../errors/index.js'
 export interface IListOptions {
   userId?: string
   limit: number
-  offset: number
+  cursor?: IKeysetCursor
   status?: OrderStatus
 }
 
@@ -124,23 +130,21 @@ export function createOrderService(deps: IDeps) {
       conditions.push(eq(orders.status, opts.status))
     }
 
-    const where = conditions.length > 0 ? and(...conditions) : undefined
+    if (opts.cursor) {
+      conditions.push(keysetBefore(orders, opts.cursor))
+    }
 
-    const [items, [countResult]] = await Promise.all([
-      db
-        .select()
-        .from(orders)
-        .where(where)
-        .limit(opts.limit)
-        .offset(opts.offset)
-        .orderBy(desc(orders.createdAt)),
-      db
-        .select({ count: sql<number>`count(*)::int` })
-        .from(orders)
-        .where(where),
-    ])
+    const rows = await db
+      .select({
+        ...getTableColumns(orders),
+        cursorCreatedAt: exactCreatedAt(orders.createdAt),
+      })
+      .from(orders)
+      .where(and(...conditions))
+      .orderBy(desc(orders.createdAt), desc(orders.id))
+      .limit(opts.limit + 1)
 
-    return { items, total: countResult.count }
+    return toPage(rows, opts.limit)
   }
 
   async function findById(id: string) {

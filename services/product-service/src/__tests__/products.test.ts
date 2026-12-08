@@ -1,4 +1,6 @@
+import { sql } from 'drizzle-orm'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
+import { products } from '../db/schema.js'
 import { adminToken, cleanDb, createTestApp, userToken } from './helpers.js'
 
 async function createCategory(app: any) {
@@ -10,6 +12,28 @@ async function createCategory(app: any) {
   })
 
   return res.json()
+}
+
+type TestApp = Awaited<ReturnType<typeof createTestApp>>['app']
+
+async function listAllPages(app: TestApp, query: string) {
+  const pages: string[][] = []
+  let cursor: string | null = null
+
+  do {
+    const url: string = `/products?${query}${cursor ? `&cursor=${cursor}` : ''}`
+    const res = await app.inject({
+      method: 'GET',
+      url,
+    })
+
+    expect(res.statusCode).toBe(200)
+    expect(res.json()).not.toHaveProperty('total')
+    pages.push(res.json().items.map((item: { name: string }) => item.name))
+    cursor = res.json().nextCursor
+  } while (cursor)
+
+  return pages
 }
 
 async function createProduct(app: any, categoryId: string, overrides = {}) {
@@ -31,7 +55,7 @@ async function createProduct(app: any, categoryId: string, overrides = {}) {
 }
 
 describe('product routes', () => {
-  let app: Awaited<ReturnType<typeof createTestApp>>['app']
+  let app: TestApp
   let db: Awaited<ReturnType<typeof createTestApp>>['db']
   let pool: Awaited<ReturnType<typeof createTestApp>>['pool']
 
@@ -92,21 +116,99 @@ describe('product routes', () => {
   })
 
   describe('GET /products', () => {
-    it('should list products with pagination', async () => {
+    it('should walk every page in created_at, id order, with microsecond and exact ties', async () => {
       const category = await createCategory(app)
+      const other = await createCategory(app)
 
-      await createProduct(app, category.id, { name: 'Product A' })
-      await createProduct(app, category.id, { name: 'Product B' })
+      // Inserted out of order; names give the expected (created_at, id) order
+      const rows = [
+        ['p7', '2026-01-01T00:00:01.000000Z', 1, category.id],
+        ['p6', '2026-01-01T00:00:00.000500Z', 9, category.id],
+        ['p2', '2026-01-01T00:00:00.000002Z', 2, category.id],
+        ['p4', '2026-01-01T00:00:00.000500Z', 4, category.id],
+        ['p1', '2026-01-01T00:00:00.000001Z', 8, category.id],
+        ['p5', '2026-01-01T00:00:00.000500Z', 5, category.id],
+        ['p3', '2026-01-01T00:00:00.000003Z', 3, other.id],
+      ] as const
 
-      const res = await app.inject({
-        method: 'GET',
-        url: '/products?limit=1&offset=0',
-      })
+      await db.insert(products).values(
+        rows.map(([name, createdAt, idSuffix, categoryId]) => ({
+          id: `00000000-0000-0000-0000-00000000000${idSuffix}`,
+          name,
+          description: name === 'p5' ? 'wireless' : 'wired',
+          price: 100,
+          categoryId,
+          createdAt: sql`${createdAt}::timestamptz`,
+        })),
+      )
+
+      expect(await listAllPages(app, 'limit=2')).toEqual([
+        ['p1', 'p2'],
+        ['p3', 'p4'],
+        ['p5', 'p6'],
+        ['p7'],
+      ])
+      expect(await listAllPages(app, 'limit=3')).toEqual([
+        ['p1', 'p2', 'p3'],
+        ['p4', 'p5', 'p6'],
+        ['p7'],
+      ])
+      expect(await listAllPages(app, 'limit=7')).toEqual([
+        ['p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7'],
+      ])
+      expect(
+        await listAllPages(app, `limit=2&categoryId=${category.id}`),
+      ).toEqual([
+        ['p1', 'p2'],
+        ['p4', 'p5'],
+        ['p6', 'p7'],
+      ])
+      expect(await listAllPages(app, 'limit=1&q=wire')).toEqual([
+        ['p1'],
+        ['p2'],
+        ['p3'],
+        ['p4'],
+        ['p5'],
+        ['p6'],
+        ['p7'],
+      ])
+      expect(await listAllPages(app, 'limit=2&q=wireless')).toEqual([['p5']])
+    })
+
+    it('should return an empty last page when nothing matches', async () => {
+      const res = await app.inject({ method: 'GET', url: '/products' })
 
       expect(res.statusCode).toBe(200)
-      expect(res.json().items).toHaveLength(1)
-      expect(res.json().total).toBe(2)
+      expect(res.json()).toEqual({ items: [], nextCursor: null })
     })
+
+    it.each([
+      ['not base64url', '!!!'],
+      ['no separator', Buffer.from('garbage').toString('base64url')],
+      [
+        'impossible date',
+        Buffer.from(
+          '2026-02-30T00:00:00.000000Z|00000000-0000-0000-0000-000000000001',
+        ).toString('base64url'),
+      ],
+      [
+        'invalid id',
+        Buffer.from('2026-01-01T00:00:00.000000Z|not-a-uuid').toString(
+          'base64url',
+        ),
+      ],
+    ])(
+      'should return 400 VALIDATION for a cursor with %s',
+      async (_, cursor) => {
+        const res = await app.inject({
+          method: 'GET',
+          url: `/products?cursor=${cursor}`,
+        })
+
+        expect(res.statusCode).toBe(400)
+        expect(res.json().error).toBe('VALIDATION')
+      },
+    )
 
     it('should filter by categoryId', async () => {
       const cat1 = await createCategory(app)

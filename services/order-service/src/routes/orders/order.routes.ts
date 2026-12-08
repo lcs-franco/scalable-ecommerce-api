@@ -42,7 +42,7 @@ export async function orderRoutes(fastify: FastifyInstance) {
         userId: isAdmin ? undefined : request.user.userId,
         status: isAdmin ? request.query.status : undefined,
         limit: request.query.limit,
-        offset: request.query.offset,
+        cursor: request.query.cursor,
       })
 
       return reply.send(result)

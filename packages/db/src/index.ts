@@ -2,6 +2,15 @@ import { drizzle } from 'drizzle-orm/node-postgres'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import pg from 'pg'
 
+export {
+  exactCreatedAt,
+  type IKeysetCursor,
+  keysetAfter,
+  keysetBefore,
+  keysetCursor,
+  toPage,
+} from './keyset.js'
+
 export interface IPoolErrorLog {
   error(fields: { err: Error }, msg: string): void
 }

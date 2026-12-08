@@ -1,3 +1,9 @@
+import {
+  exactCreatedAt,
+  type IKeysetCursor,
+  keysetAfter,
+  toPage,
+} from '@ecommerce/db'
 import { and, eq, gte, ilike, or, sql } from 'drizzle-orm'
 import type { Db } from '../db/index.js'
 import { categories, products, stockRestorations } from '../db/schema.js'
@@ -5,7 +11,7 @@ import { InsufficientStock, ProductNotFound } from '../errors/index.js'
 
 interface IListOptions {
   limit: number
-  offset: number
+  cursor?: IKeysetCursor
   categoryId?: string
   q?: string
 }
@@ -31,34 +37,30 @@ export function createProductService(db: Db) {
       )
     }
 
-    const where = conditions.length > 0 ? and(...conditions) : undefined
+    if (opts.cursor) {
+      conditions.push(keysetAfter(products, opts.cursor))
+    }
 
-    const [items, countResult] = await Promise.all([
-      db
-        .select({
-          id: products.id,
-          name: products.name,
-          description: products.description,
-          price: products.price,
-          stock: products.stock,
-          categoryId: products.categoryId,
-          categoryName: categories.name,
-          createdAt: products.createdAt,
-          updatedAt: products.updatedAt,
-        })
-        .from(products)
-        .leftJoin(categories, eq(products.categoryId, categories.id))
-        .where(where)
-        .limit(opts.limit)
-        .offset(opts.offset)
-        .orderBy(products.createdAt),
-      db
-        .select({ count: sql<number>`count(*)::int` })
-        .from(products)
-        .where(where),
-    ])
+    const rows = await db
+      .select({
+        id: products.id,
+        name: products.name,
+        description: products.description,
+        price: products.price,
+        stock: products.stock,
+        categoryId: products.categoryId,
+        categoryName: categories.name,
+        createdAt: products.createdAt,
+        updatedAt: products.updatedAt,
+        cursorCreatedAt: exactCreatedAt(products.createdAt),
+      })
+      .from(products)
+      .leftJoin(categories, eq(products.categoryId, categories.id))
+      .where(and(...conditions))
+      .orderBy(products.createdAt, products.id)
+      .limit(opts.limit + 1)
 
-    return { items, total: countResult[0].count }
+    return toPage(rows, opts.limit)
   }
 
   async function findById(id: string) {
