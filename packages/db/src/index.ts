@@ -5,6 +5,7 @@ import pg from 'pg'
 export {
   exactCreatedAt,
   type IKeysetCursor,
+  type IPage,
   keysetAfter,
   keysetBefore,
   keysetCursor,
