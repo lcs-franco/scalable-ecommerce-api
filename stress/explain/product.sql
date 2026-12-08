@@ -56,7 +56,7 @@ EXPLAIN (ANALYZE, BUFFERS)
 SELECT p.id, p.name, p.description, p.price, p.stock, p.category_id, c.name, p.created_at, p.updated_at,
   to_char(p.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
 FROM products p LEFT JOIN categories c ON p.category_id = c.id
-WHERE p.name ILIKE '%kakaka%' OR p.description ILIKE '%kakaka%'
+WHERE to_tsvector('simple', p.name || ' ' || p.description) @@ websearch_to_tsquery('simple', 'kakaka')
 ORDER BY p.created_at, p.id LIMIT 21;
 
 \echo '### search, no match (q=zzzznomatch)'
@@ -64,7 +64,7 @@ EXPLAIN (ANALYZE, BUFFERS)
 SELECT p.id, p.name, p.description, p.price, p.stock, p.category_id, c.name, p.created_at, p.updated_at,
   to_char(p.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
 FROM products p LEFT JOIN categories c ON p.category_id = c.id
-WHERE p.name ILIKE '%zzzznomatch%' OR p.description ILIKE '%zzzznomatch%'
+WHERE to_tsvector('simple', p.name || ' ' || p.description) @@ websearch_to_tsquery('simple', 'zzzznomatch')
 ORDER BY p.created_at, p.id LIMIT 21;
 
 \echo '### product by id (GET /api/products/:id)'
