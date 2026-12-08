@@ -4,6 +4,8 @@ import { CommonErrorCode } from './ErrorCode.js'
 import { ApplicationError } from './errors/ApplicationError.js'
 import { HttpError } from './errors/HttpError.js'
 
+const POSTGRES_QUERY_CANCELED = '57014'
+
 export function registerErrorHandler(app: FastifyInstance) {
   app.setErrorHandler((error: FastifyError, _request, reply) => {
     if (error instanceof ZodError) {
@@ -17,6 +19,15 @@ export function registerErrorHandler(app: FastifyInstance) {
       return reply.status(error.statusCode).send({
         error: error.code,
         message: error.message,
+      })
+    }
+
+    if (error.code === POSTGRES_QUERY_CANCELED) {
+      app.log.warn(error)
+
+      return reply.status(503).send({
+        error: CommonErrorCode.QUERY_TIMEOUT,
+        message: 'The database query took too long, retry later',
       })
     }
 
