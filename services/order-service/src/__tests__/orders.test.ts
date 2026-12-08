@@ -1,5 +1,15 @@
 import { Topics } from '@ecommerce/events'
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
+import { sql } from 'drizzle-orm'
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+} from 'vitest'
+import { orders, type OrderStatus } from '../db/schema.js'
 import { CartEmpty, InsufficientStock } from '../errors/index.js'
 import {
   adminToken,
@@ -15,8 +25,37 @@ import {
   userToken,
 } from './helpers.js'
 
+const OTHER_USER_ID = '00000000-0000-0000-0000-0000000000bb'
+
+function orderId(suffix: number) {
+  return `00000000-0000-0000-0000-00000000000${suffix}`
+}
+
+type TestApp = Awaited<ReturnType<typeof createTestApp>>['app']
+
+async function listAllPages(app: TestApp, token: string, query: string) {
+  const pages: string[][] = []
+  let cursor: string | null = null
+
+  do {
+    const url: string = `/orders?${query}${cursor ? `&cursor=${cursor}` : ''}`
+    const res = await app.inject({
+      method: 'GET',
+      url,
+      headers: { authorization: `Bearer ${token}` },
+    })
+
+    expect(res.statusCode).toBe(200)
+    expect(res.json()).not.toHaveProperty('total')
+    pages.push(res.json().items.map((item: { id: string }) => item.id))
+    cursor = res.json().nextCursor
+  } while (cursor)
+
+  return pages
+}
+
 describe('order routes', () => {
-  let app: Awaited<ReturnType<typeof createTestApp>>['app']
+  let app: TestApp
   let db: Awaited<ReturnType<typeof createTestApp>>['db']
   let pool: Awaited<ReturnType<typeof createTestApp>>['pool']
 
@@ -298,21 +337,66 @@ describe('order routes', () => {
   })
 
   describe('GET /orders', () => {
-    it('should list own orders for user', async () => {
-      await placeTestOrder()
-      await placeTestOrder()
+    describe('cursor pages, newest first, with microsecond and exact ties', () => {
+      beforeEach(async () => {
+        const rows: [number, string, string, OrderStatus][] = [
+          [2, '2026-01-01T00:00:00.000001Z', DEFAULT_USER_ID, 'paid'],
+          [5, '2026-01-01T00:00:00.000500Z', DEFAULT_USER_ID, 'pending'],
+          [1, '2026-01-01T00:00:01.000000Z', DEFAULT_USER_ID, 'pending'],
+          [8, '2026-01-01T00:00:00.000002Z', OTHER_USER_ID, 'paid'],
+          [9, '2026-01-01T00:00:00.000500Z', OTHER_USER_ID, 'paid'],
+          [3, '2026-01-01T00:00:00.000003Z', DEFAULT_USER_ID, 'pending'],
+          [4, '2026-01-01T00:00:00.000500Z', DEFAULT_USER_ID, 'paid'],
+        ]
 
+        await db.insert(orders).values(
+          rows.map(([suffix, createdAt, userId, status]) => ({
+            id: orderId(suffix),
+            userId,
+            userEmail: DEFAULT_USER_EMAIL,
+            status,
+            total: 1000,
+            createdAt: sql`${createdAt}::timestamptz`,
+          })),
+        )
+      })
+
+      it('should walk every order exactly once for admin', async () => {
+        expect(await listAllPages(app, adminToken(app), 'limit=2')).toEqual([
+          [orderId(1), orderId(9)],
+          [orderId(5), orderId(4)],
+          [orderId(3), orderId(8)],
+          [orderId(2)],
+        ])
+      })
+
+      it('should walk only the own orders of a user', async () => {
+        expect(await listAllPages(app, userToken(app), 'limit=2')).toEqual([
+          [orderId(1), orderId(5)],
+          [orderId(4), orderId(3)],
+          [orderId(2)],
+        ])
+        expect(
+          await listAllPages(app, userToken(app, OTHER_USER_ID), 'limit=1'),
+        ).toEqual([[orderId(9)], [orderId(8)]])
+      })
+
+      it('should combine the status filter with the cursor', async () => {
+        expect(
+          await listAllPages(app, adminToken(app), 'limit=3&status=paid'),
+        ).toEqual([[orderId(9), orderId(4), orderId(8)], [orderId(2)]])
+      })
+    })
+
+    it('should return 400 VALIDATION for an invalid cursor', async () => {
       const res = await app.inject({
         method: 'GET',
-        url: '/orders',
+        url: '/orders?cursor=not-a-cursor',
         headers: { authorization: `Bearer ${userToken(app)}` },
       })
 
-      expect(res.statusCode).toBe(200)
-      const body = res.json()
-
-      expect(body.items).toHaveLength(2)
-      expect(body.total).toBe(2)
+      expect(res.statusCode).toBe(400)
+      expect(res.json().error).toBe('VALIDATION')
     })
 
     it('should list all orders for admin', async () => {

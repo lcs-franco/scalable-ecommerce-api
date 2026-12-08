@@ -56,6 +56,29 @@ describe('registerErrorHandler', () => {
     expect(res.json().message).toContain('name')
   })
 
+  it('maps a failed route schema validation to 400 VALIDATION', async () => {
+    app = Fastify()
+    registerErrorHandler(app)
+    app.get(
+      '/items',
+      {
+        schema: {
+          querystring: {
+            type: 'object',
+            properties: { limit: { type: 'integer' } },
+          },
+        },
+      },
+      async () => ({}),
+    )
+
+    const res = await app.inject({ method: 'GET', url: '/items?limit=many' })
+
+    expect(res.statusCode).toBe(400)
+    expect(res.json()).toMatchObject({ error: 'VALIDATION' })
+    expect(res.json().message).toContain('limit')
+  })
+
   it('maps an ApplicationError to its statusCode and code', async () => {
     class OrderNotFound extends ApplicationError {
       public override statusCode = 404

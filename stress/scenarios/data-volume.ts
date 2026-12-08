@@ -17,6 +17,7 @@ interface ISessions {
 
 interface ICase extends Omit<IApiRequest, 'token' | 'tags'> {
   as?: keyof ISessions
+  pagesToWalk?: number
 }
 
 const CASES: Record<string, ICase> = {
@@ -25,15 +26,17 @@ const CASES: Record<string, ICase> = {
     route: '/api/products',
     query: { limit: 20 },
   },
-  'list-offset-10k': {
+  'list-walk-10k': {
     method: 'GET',
     route: '/api/products',
-    query: { limit: 20, offset: 10_000 },
+    query: { limit: 100 },
+    pagesToWalk: 100,
   },
-  'list-offset-1m': {
+  'list-walk-1m': {
     method: 'GET',
     route: '/api/products',
-    query: { limit: 20, offset: 1_000_000 },
+    query: { limit: 100 },
+    pagesToWalk: 10_000,
   },
   'monster-category': {
     method: 'GET',
@@ -133,15 +136,29 @@ export function setup(): ISessions {
   }
 }
 
-export default function (sessions: ISessions) {
-  for (const [name, { as, ...request }] of SELECTED) {
-    const response = send({
-      ...request,
-      token: as && sessions[as],
-      tags: { case: name },
-    })
+function walk(name: string, request: IApiRequest, pages: number) {
+  let cursor: string | null = null
 
-    check(response, { [`${name} ok`]: (r) => r.status === 200 })
+  for (let page = 0; page < pages; page++) {
+    const query: IApiRequest['query'] = cursor
+      ? { ...request.query, cursor }
+      : request.query
+    const response = send({ ...request, query })
+    const ok = check(response, { [`${name} ok`]: (r) => r.status === 200 })
+
+    cursor = ok ? (response.json('nextCursor') as string | null) : null
+
+    if (!cursor) return
+  }
+}
+
+export default function (sessions: ISessions) {
+  for (const [name, { as, pagesToWalk = 1, ...request }] of SELECTED) {
+    walk(
+      name,
+      { ...request, token: as && sessions[as], tags: { case: name } },
+      pagesToWalk,
+    )
   }
 }
 

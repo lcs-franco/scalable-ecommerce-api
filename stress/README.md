@@ -65,11 +65,11 @@ At full scale `verify.sh` takes ~10 s (it scans `products`, `orders` and `order_
 
 A scenario is a file in `scenarios/` that declares its executors (always open model: `constant-arrival-rate` or `ramping-arrival-rate`, so overload shows up as latency and errors), its thresholds and `handleSummary`. It sends every request through `lib/http.ts`, which tags `name` with the route template (`/api/products/:id`).
 
-| Scenario      | Traffic                                                                                                                                                                                           |
-| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `smoke`       | 1 iteration/s for 1 min: list products, open one, add it to the cart, check out (fake processor)                                                                                                  |
-| `calibrate`   | The smoke journey ramping from 1 to `CALIBRATE_MAX_RATE` iterations/s over 5 min, to find where the limits saturate                                                                               |
-| `data-volume` | 1 VU, one request at a time: every read the API serves (lists, deep offsets, categories, search, order histories, details), each tagged `case:<name>` ([write-up](../docs/stress/data-volume.md)) |
+| Scenario      | Traffic                                                                                                                                                                                                |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `smoke`       | 1 iteration/s for 1 min: list products, open one, add it to the cart, check out (fake processor)                                                                                                       |
+| `calibrate`   | The smoke journey ramping from 1 to `CALIBRATE_MAX_RATE` iterations/s over 5 min, to find where the limits saturate                                                                                    |
+| `data-volume` | 1 VU, one request at a time: every read the API serves (lists, deep cursor walks, categories, search, order histories, details), each tagged `case:<name>` ([write-up](../docs/stress/data-volume.md)) |
 
 `lib/`:
 

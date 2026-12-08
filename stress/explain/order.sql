@@ -11,27 +11,33 @@ SET statement_timeout = '10min';
 
 \echo '### whale history, page 1 (GET /api/orders as user 0, 50k orders)'
 EXPLAIN (ANALYZE, BUFFERS)
-SELECT * FROM orders WHERE user_id = :whale ORDER BY created_at DESC LIMIT 20 OFFSET 0;
+SELECT *, to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') FROM orders WHERE user_id = :whale ORDER BY created_at DESC, id DESC LIMIT 21;
 EXPLAIN (ANALYZE, BUFFERS)
-SELECT * FROM orders WHERE user_id = :whale ORDER BY created_at DESC LIMIT 20 OFFSET 0;
-EXPLAIN (ANALYZE, BUFFERS) SELECT count(*)::int FROM orders WHERE user_id = :whale;
+SELECT *, to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') FROM orders WHERE user_id = :whale ORDER BY created_at DESC, id DESC LIMIT 21;
 
 \echo '### regular user history, page 1'
 EXPLAIN (ANALYZE, BUFFERS)
-SELECT * FROM orders WHERE user_id = :regular ORDER BY created_at DESC LIMIT 20 OFFSET 0;
+SELECT *, to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') FROM orders WHERE user_id = :regular ORDER BY created_at DESC, id DESC LIMIT 21;
 
 \echo '### admin list, page 1 (GET /api/orders as admin, 20M orders)'
 EXPLAIN (ANALYZE, BUFFERS)
-SELECT * FROM orders ORDER BY created_at DESC LIMIT 20 OFFSET 0;
-EXPLAIN (ANALYZE, BUFFERS) SELECT count(*)::int FROM orders;
+SELECT *, to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') FROM orders ORDER BY created_at DESC, id DESC LIMIT 21;
 
-\echo '### admin list, offset 1,000,000'
+-- The cursor of row 1,000,000, read outside EXPLAIN: a client gets it from the previous page
+SELECT created_at AS deep_created_at, id AS deep_id
+FROM orders ORDER BY created_at DESC, id DESC OFFSET 1000000 LIMIT 1 \gset
+\set deep_created_at '''' :deep_created_at ''''
+\set deep_id '''' :deep_id ''''
+
+\echo '### admin list, page after row 1,000,000 (cursor walk)'
 EXPLAIN (ANALYZE, BUFFERS)
-SELECT * FROM orders ORDER BY created_at DESC LIMIT 20 OFFSET 1000000;
+SELECT *, to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') FROM orders
+WHERE (created_at, id) < (:deep_created_at::timestamptz, :deep_id::uuid)
+ORDER BY created_at DESC, id DESC LIMIT 21;
 
 \echo '### admin list by status (status=pending)'
 EXPLAIN (ANALYZE, BUFFERS)
-SELECT * FROM orders WHERE status = 'pending' ORDER BY created_at DESC LIMIT 20 OFFSET 0;
+SELECT *, to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') FROM orders WHERE status = 'pending' ORDER BY created_at DESC, id DESC LIMIT 21;
 
 \echo '### order by id with its items (GET /api/orders/:id)'
 EXPLAIN (ANALYZE, BUFFERS) SELECT * FROM orders WHERE id = :order LIMIT 1;
