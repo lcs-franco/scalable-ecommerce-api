@@ -4,6 +4,15 @@ A separate compose project (`ecommerce-stress`) with a deliberately absurd datas
 
 It runs alongside `pnpm dev`: own volumes, host ports shifted by `stress.env` (gateway 4000, Postgres 6432, Redis 7380, Kafka 10092, Mailpit 2025/9025, Grafana 4100, Prometheus 10090, Toxiproxy API 9474). Every container runs under [limits](#limits-and-faults). Secrets come from the root `.env`.
 
+## Investigations
+
+Each investigation is a GitHub issue with hypotheses, attacked from `scenarios/` and written up in `docs/stress/`.
+
+| Investigation         | Issue                                                                 | Verdict                                                                                                                         | Write-up                                        |
+| --------------------- | --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------- |
+| Data volume (no load) | [#75](https://github.com/lcs-franco/scalable-ecommerce-api/issues/75) | Broken: every list read scanned its table; fixed by #116–#119                                                                   | [data-volume.md](../docs/stress/data-volume.md) |
+| Contention            | [#76](https://github.com/lcs-franco/scalable-ecommerce-api/issues/76) | Broken: no oversell, but crossed carts deadlock checkout, abandoned checkouts still complete, and cancelled orders stay charged | [contention.md](../docs/stress/contention.md)   |
+
 ## Usage
 
 ```bash
