@@ -4,6 +4,15 @@ A separate compose project (`ecommerce-stress`) with a deliberately absurd datas
 
 It runs alongside `pnpm dev`: own volumes, host ports shifted by `stress.env` (gateway 4000, Postgres 6432, Redis 7380, Kafka 10092, Mailpit 2025/9025, Grafana 4100, Prometheus 10090, Toxiproxy API 9474). Every container runs under [limits](#limits-and-faults). Secrets come from the root `.env`.
 
+## Investigations
+
+Each investigation is a GitHub issue with hypotheses, attacked from `scenarios/` and written up in `docs/stress/`.
+
+| Investigation         | Issue                                                                 | Verdict                                                                                                                         | Write-up                                        |
+| --------------------- | --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------- |
+| Data volume (no load) | [#75](https://github.com/lcs-franco/scalable-ecommerce-api/issues/75) | Broken: every list read scanned its table; fixed by #116–#119                                                                   | [data-volume.md](../docs/stress/data-volume.md) |
+| Contention            | [#76](https://github.com/lcs-franco/scalable-ecommerce-api/issues/76) | Broken: no oversell, but crossed carts deadlock checkout, abandoned checkouts still complete, and cancelled orders stay charged | [contention.md](../docs/stress/contention.md)   |
+
 ## Usage
 
 ```bash
@@ -46,18 +55,20 @@ SEED_SCALE=1 stress/scripts/attack.sh smoke --quiet --no-color
 # Query plans of the API's reads: EXPLAIN (ANALYZE, BUFFERS) into results/explain-<db>-<timestamp>.txt
 stress/scripts/explain.sh
 
-# Only the invariants, for a run started at <timestamp> with the hot product at <stock>
-stress/scripts/verify.sh --since '<timestamp>' --hot-initial <stock>
+# Only the invariants, for a run started at <timestamp> with products 0–9 at the given stocks
+stress/scripts/verify.sh --since '<timestamp>' --watched-initial '{100,52,…}'
 ```
 
-`attack.sh` records the run start (Postgres clock) and the hot product's stock, removes every toxic, runs k6 from its official image (service `k6`, profile `k6`, no resource limits), then `verify.sh`, then lists the `die`/`oom` Docker events of the stack's containers during the run. It exits non-zero if k6 failed (a threshold crossed: errors or latency), an invariant does not hold or a container died (services restart on failure, so a crash would otherwise show only as a few errors); any of these means the platform broke. k6 pushes its metrics to Prometheus (remote write, k6 row in the Grafana dashboard) only when the `prometheus` container is running.
+`attack.sh` records the run start (Postgres clock) and the stock of products 0–9, removes every toxic, runs k6 from its official image (service `k6`, profile `k6`, no resource limits), then `verify.sh`, then lists the `die`/`oom` Docker events of the stack's containers during the run. It exits non-zero if k6 failed (a threshold crossed: errors or latency), an invariant does not hold or a container died (services restart on failure, so a crash would otherwise show only as a few errors); any of these means the platform broke. k6 pushes its metrics to Prometheus (remote write, k6 row in the Grafana dashboard) only when the `prometheus` container is running.
 
-`verify.sh` polls until the run settles (no pending run order, no unpublished outbox event, no `stock_restorations` row) or `VERIFY_TIMEOUT` passes, then `checks/after-run.sql` asserts, over orders created since the run start:
+`verify.sh` polls until the run settles (no pending run order, no unpublished outbox event) or `VERIFY_TIMEOUT` passes, then `checks/after-run.sql` asserts, over orders created since the run start:
 
 - no product has negative stock;
-- hot product: initial stock − quantity sold in non-cancelled run orders = final stock;
+- each watched product (0–9; 0 is the hot one): initial stock − quantity sold in non-cancelled run orders = final stock;
 - every run order is `paid` or `cancelled`;
-- no unpublished event in the user, order or payment outbox, and `stock_restorations` is empty.
+- a `paid` order has a `confirmed` payment, and a `cancelled` one has none (nothing refunds it);
+- every `cancelled` run order has its row in `stock_restorations` (the restore's idempotency ledger, never purged), and no other run order has one;
+- no unpublished event in the user, order or payment outbox.
 
 At full scale `verify.sh` takes ~10 s (it scans `products`, `orders` and `order_items`, which have no index for it).
 
@@ -70,6 +81,7 @@ A scenario is a file in `scenarios/` that declares its executors (always open mo
 | `smoke`       | 1 iteration/s for 1 min: list products, open one, add it to the cart, check out (fake processor)                                                                                                       |
 | `calibrate`   | The smoke journey ramping from 1 to `CALIBRATE_MAX_RATE` iterations/s over 5 min, to find where the limits saturate                                                                                    |
 | `data-volume` | 1 VU, one request at a time: every read the API serves (lists, deep cursor walks, categories, search, order histories, details), each tagged `case:<name>` ([write-up](../docs/stress/data-volume.md)) |
+| `contention`  | One case per run (`-e CONTENTION_CASE=`): `hot`, `hot-control`, `deadlock`, `big-cart`, `cancel-race`, `double-submit` ([write-up](../docs/stress/contention.md))                                      |
 
 `lib/`:
 
@@ -82,17 +94,18 @@ A scenario is a file in `scenarios/` that declares its executors (always open mo
 
 ### Knobs
 
-| Env                                           | Default       | Effect                                                                         |
-| --------------------------------------------- | ------------- | ------------------------------------------------------------------------------ |
-| `SEED_SCALE` / `SEED_PRODUCTS` / `SEED_USERS` | as seeded     | World size k6 derives ids from                                                 |
-| `K6_USERS`                                    | `200`         | Users logged in by `setup()`                                                   |
-| `CALIBRATE_MAX_RATE`                          | `100`         | Final rate of `calibrate` (pass it as `-e CALIBRATE_MAX_RATE=…`)               |
-| `VERIFY_TIMEOUT`                              | `60`          | Seconds `verify.sh` waits for the run to settle                                |
-| `DATA_VOLUME_CASES` / `_ROUNDS`               | all / `3`     | Cases `data-volume` runs (comma-separated) and how many times                  |
-| `RATE_LIMIT_ANONYMOUS` / `_AUTHENTICATED`     | `1000000`     | Gateway limits per minute (`stress.env`); the limiter stays in the path        |
-| `PAYMENT_PROCESSOR`                           | `fake`        | Payment processor (`stress.env`); `stripe` sends checkouts to Stripe test mode |
-| `FAKE_PAYMENT_LATENCY_MS` / `_JITTER_MS`      | `200` / `100` | Fake processor delay: latency plus a uniform random share of the jitter        |
-| `FAKE_PAYMENT_FAILURE_RATE`                   | `0`           | Share of orders the fake processor declines (0–1), decided per order           |
+| Env                                           | Default         | Effect                                                                         |
+| --------------------------------------------- | --------------- | ------------------------------------------------------------------------------ |
+| `SEED_SCALE` / `SEED_PRODUCTS` / `SEED_USERS` | as seeded       | World size k6 derives ids from                                                 |
+| `K6_USERS`                                    | `200`           | Users logged in by `setup()`                                                   |
+| `CALIBRATE_MAX_RATE`                          | `100`           | Final rate of `calibrate` (pass it as `-e CALIBRATE_MAX_RATE=…`)               |
+| `VERIFY_TIMEOUT`                              | `60`            | Seconds `verify.sh` waits for the run to settle                                |
+| `DATA_VOLUME_CASES` / `_ROUNDS`               | all / `3`       | Cases `data-volume` runs (comma-separated) and how many times                  |
+| `CONTENTION_CASE` / `_RATE`                   | none / per case | Case `contention` runs, and its arrival rate per second                        |
+| `RATE_LIMIT_ANONYMOUS` / `_AUTHENTICATED`     | `1000000`       | Gateway limits per minute (`stress.env`); the limiter stays in the path        |
+| `PAYMENT_PROCESSOR`                           | `fake`          | Payment processor (`stress.env`); `stripe` sends checkouts to Stripe test mode |
+| `FAKE_PAYMENT_LATENCY_MS` / `_JITTER_MS`      | `200` / `100`   | Fake processor delay: latency plus a uniform random share of the jitter        |
+| `FAKE_PAYMENT_FAILURE_RATE`                   | `0`             | Share of orders the fake processor declines (0–1), decided per order           |
 
 The fake processor's outcome is a hash of the order's idempotency key, so a redelivered `order.placed` gets the same answer, and `pm_card_chargeDeclined` always declines, so a scenario can pick failures from the request body. Payments it handles have `provider = 'fake'`. To simulate a slow PSP, override a knob and recreate the service:
 

@@ -1,5 +1,5 @@
 #!/bin/sh
-# verify.sh --since <run start> --hot-initial <hot stock at start>
+# verify.sh --since <run start> --watched-initial <stock of products 0–9 at start, as '{100,52,…}'>
 # Waits until the run settles (or VERIFY_TIMEOUT seconds), then checks the invariants
 set -eu
 
@@ -8,17 +8,17 @@ cd "$(dirname "$0")/.."
 while [ $# -gt 0 ]; do
   case $1 in
     --since) since=$2; shift 2 ;;
-    --hot-initial) hot_initial=$2; shift 2 ;;
+    --watched-initial) watched_initial=$2; shift 2 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
 
-: "${since:?--since is required}" "${hot_initial:?--hot-initial is required}"
+: "${since:?--since is required}" "${watched_initial:?--watched-initial is required}"
 
 after_run() {
   docker compose -f compose.yaml exec -T postgres \
     sh -c 'psql -X -q -U "$POSTGRES_USER" -d order_db "$@"' sh \
-    -v since="$since" -v hot_initial="$hot_initial" "$@" < checks/after-run.sql
+    -v since="$since" -v watched_initial="$watched_initial" "$@" < checks/after-run.sql
 }
 
 timeout=${VERIFY_TIMEOUT:-60}
