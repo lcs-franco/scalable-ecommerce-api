@@ -46,18 +46,20 @@ SEED_SCALE=1 stress/scripts/attack.sh smoke --quiet --no-color
 # Query plans of the API's reads: EXPLAIN (ANALYZE, BUFFERS) into results/explain-<db>-<timestamp>.txt
 stress/scripts/explain.sh
 
-# Only the invariants, for a run started at <timestamp> with the hot product at <stock>
-stress/scripts/verify.sh --since '<timestamp>' --hot-initial <stock>
+# Only the invariants, for a run started at <timestamp> with products 0–9 at the given stocks
+stress/scripts/verify.sh --since '<timestamp>' --watched-initial '{100,52,…}'
 ```
 
-`attack.sh` records the run start (Postgres clock) and the hot product's stock, removes every toxic, runs k6 from its official image (service `k6`, profile `k6`, no resource limits), then `verify.sh`, then lists the `die`/`oom` Docker events of the stack's containers during the run. It exits non-zero if k6 failed (a threshold crossed: errors or latency), an invariant does not hold or a container died (services restart on failure, so a crash would otherwise show only as a few errors); any of these means the platform broke. k6 pushes its metrics to Prometheus (remote write, k6 row in the Grafana dashboard) only when the `prometheus` container is running.
+`attack.sh` records the run start (Postgres clock) and the stock of products 0–9, removes every toxic, runs k6 from its official image (service `k6`, profile `k6`, no resource limits), then `verify.sh`, then lists the `die`/`oom` Docker events of the stack's containers during the run. It exits non-zero if k6 failed (a threshold crossed: errors or latency), an invariant does not hold or a container died (services restart on failure, so a crash would otherwise show only as a few errors); any of these means the platform broke. k6 pushes its metrics to Prometheus (remote write, k6 row in the Grafana dashboard) only when the `prometheus` container is running.
 
-`verify.sh` polls until the run settles (no pending run order, no unpublished outbox event, no `stock_restorations` row) or `VERIFY_TIMEOUT` passes, then `checks/after-run.sql` asserts, over orders created since the run start:
+`verify.sh` polls until the run settles (no pending run order, no unpublished outbox event) or `VERIFY_TIMEOUT` passes, then `checks/after-run.sql` asserts, over orders created since the run start:
 
 - no product has negative stock;
-- hot product: initial stock − quantity sold in non-cancelled run orders = final stock;
+- each watched product (0–9; 0 is the hot one): initial stock − quantity sold in non-cancelled run orders = final stock;
 - every run order is `paid` or `cancelled`;
-- no unpublished event in the user, order or payment outbox, and `stock_restorations` is empty.
+- a `paid` order has a `confirmed` payment, and a `cancelled` one has none (nothing refunds it);
+- every `cancelled` run order has its row in `stock_restorations` (the restore's idempotency ledger, never purged), and no other run order has one;
+- no unpublished event in the user, order or payment outbox.
 
 At full scale `verify.sh` takes ~10 s (it scans `products`, `orders` and `order_items`, which have no index for it).
 

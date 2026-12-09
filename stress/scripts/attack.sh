@@ -15,7 +15,10 @@ query() {
 }
 
 since=$(query -d order_db -c 'SELECT now()')
-hot_initial=$(query -d product_db -c "SELECT stock FROM products WHERE id = md5('product:0')::uuid")
+# Stock of the watched products 0–9 (product 0 is the hot one), as a Postgres array in product order
+watched_initial=$(query -d product_db -c "
+  SELECT array_agg(p.stock ORDER BY n)
+  FROM generate_series(0, 9) n JOIN products p ON p.id = md5('product:' || n)::uuid")
 
 # A crashed attack must not leak its faults into this one
 curl -fsS -X POST "http://$($compose port toxiproxy 8474)/reset"
@@ -37,7 +40,7 @@ k6_status=0
 $compose run --rm --no-deps --user "$(id -u):$(id -g)" k6 run $output "scenarios/$scenario.ts" "$@" || k6_status=$?
 
 verify_status=0
-scripts/verify.sh --since "$since" --hot-initial "$hot_initial" || verify_status=$?
+scripts/verify.sh --since "$since" --watched-initial "$watched_initial" || verify_status=$?
 
 # One second past now, so events of the final second are included
 deaths=$(docker events --since "$started" --until "$(($(date +%s) + 1))" \
