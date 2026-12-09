@@ -3,7 +3,7 @@ import http, { type ObjectBatchRequest } from 'k6/http'
 const BASE_URL = __ENV.BASE_URL || 'http://api-gateway:3000'
 
 export interface IApiRequest {
-  method: 'GET' | 'POST' | 'DELETE'
+  method: 'GET' | 'POST' | 'PATCH' | 'DELETE'
   route: string
   params?: Record<string, string>
   query?: Record<string, string | number>

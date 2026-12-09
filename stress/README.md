@@ -72,6 +72,7 @@ A scenario is a file in `scenarios/` that declares its executors (always open mo
 | `smoke`       | 1 iteration/s for 1 min: list products, open one, add it to the cart, check out (fake processor)                                                                                                       |
 | `calibrate`   | The smoke journey ramping from 1 to `CALIBRATE_MAX_RATE` iterations/s over 5 min, to find where the limits saturate                                                                                    |
 | `data-volume` | 1 VU, one request at a time: every read the API serves (lists, deep cursor walks, categories, search, order histories, details), each tagged `case:<name>` ([write-up](../docs/stress/data-volume.md)) |
+| `contention`  | One case per run (`-e CONTENTION_CASE=`): `hot`, `hot-control`, `deadlock`, `big-cart`, `cancel-race`, `double-submit` ([write-up](../docs/stress/contention.md))                                      |
 
 `lib/`:
 
@@ -84,17 +85,18 @@ A scenario is a file in `scenarios/` that declares its executors (always open mo
 
 ### Knobs
 
-| Env                                           | Default       | Effect                                                                         |
-| --------------------------------------------- | ------------- | ------------------------------------------------------------------------------ |
-| `SEED_SCALE` / `SEED_PRODUCTS` / `SEED_USERS` | as seeded     | World size k6 derives ids from                                                 |
-| `K6_USERS`                                    | `200`         | Users logged in by `setup()`                                                   |
-| `CALIBRATE_MAX_RATE`                          | `100`         | Final rate of `calibrate` (pass it as `-e CALIBRATE_MAX_RATE=…`)               |
-| `VERIFY_TIMEOUT`                              | `60`          | Seconds `verify.sh` waits for the run to settle                                |
-| `DATA_VOLUME_CASES` / `_ROUNDS`               | all / `3`     | Cases `data-volume` runs (comma-separated) and how many times                  |
-| `RATE_LIMIT_ANONYMOUS` / `_AUTHENTICATED`     | `1000000`     | Gateway limits per minute (`stress.env`); the limiter stays in the path        |
-| `PAYMENT_PROCESSOR`                           | `fake`        | Payment processor (`stress.env`); `stripe` sends checkouts to Stripe test mode |
-| `FAKE_PAYMENT_LATENCY_MS` / `_JITTER_MS`      | `200` / `100` | Fake processor delay: latency plus a uniform random share of the jitter        |
-| `FAKE_PAYMENT_FAILURE_RATE`                   | `0`           | Share of orders the fake processor declines (0–1), decided per order           |
+| Env                                           | Default         | Effect                                                                         |
+| --------------------------------------------- | --------------- | ------------------------------------------------------------------------------ |
+| `SEED_SCALE` / `SEED_PRODUCTS` / `SEED_USERS` | as seeded       | World size k6 derives ids from                                                 |
+| `K6_USERS`                                    | `200`           | Users logged in by `setup()`                                                   |
+| `CALIBRATE_MAX_RATE`                          | `100`           | Final rate of `calibrate` (pass it as `-e CALIBRATE_MAX_RATE=…`)               |
+| `VERIFY_TIMEOUT`                              | `60`            | Seconds `verify.sh` waits for the run to settle                                |
+| `DATA_VOLUME_CASES` / `_ROUNDS`               | all / `3`       | Cases `data-volume` runs (comma-separated) and how many times                  |
+| `CONTENTION_CASE` / `_RATE`                   | none / per case | Case `contention` runs, and its arrival rate per second                        |
+| `RATE_LIMIT_ANONYMOUS` / `_AUTHENTICATED`     | `1000000`       | Gateway limits per minute (`stress.env`); the limiter stays in the path        |
+| `PAYMENT_PROCESSOR`                           | `fake`          | Payment processor (`stress.env`); `stripe` sends checkouts to Stripe test mode |
+| `FAKE_PAYMENT_LATENCY_MS` / `_JITTER_MS`      | `200` / `100`   | Fake processor delay: latency plus a uniform random share of the jitter        |
+| `FAKE_PAYMENT_FAILURE_RATE`                   | `0`             | Share of orders the fake processor declines (0–1), decided per order           |
 
 The fake processor's outcome is a hash of the order's idempotency key, so a redelivered `order.placed` gets the same answer, and `pm_card_chargeDeclined` always declines, so a scenario can pick failures from the request body. Payments it handles have `provider = 'fake'`. To simulate a slow PSP, override a knob and recreate the service:
 
