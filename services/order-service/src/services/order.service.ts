@@ -107,8 +107,8 @@ export function createOrderService(deps: IDeps) {
     try {
       return await runCheckout(claimed.owned, input, checkDeadline)
     } catch (error) {
-      // A domain failure is the answer to this key; anything else may be transient, so a retry runs again
-      if (error instanceof ApplicationError) {
+      // Only a 4xx is this key's answer: a 5xx may be transient, and the saga has already compensated
+      if (error instanceof ApplicationError && error.statusCode < 500) {
         await attempts.fail(claimed.owned, error)
       } else {
         await attempts.release(claimed.owned)
