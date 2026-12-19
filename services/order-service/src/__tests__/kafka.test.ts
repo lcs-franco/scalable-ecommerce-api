@@ -21,6 +21,7 @@ import {
   createTestApp,
   DEFAULT_USER_EMAIL,
   DEFAULT_USER_ID,
+  idempotencyKey,
   userToken,
 } from './helpers.js'
 
@@ -67,7 +68,10 @@ describe('order-service on the broker', () => {
     const res = await ctx.app.inject({
       method: 'POST',
       url: '/orders',
-      headers: { authorization: `Bearer ${userToken(ctx.app)}` },
+      headers: {
+        authorization: `Bearer ${userToken(ctx.app)}`,
+        ...idempotencyKey(),
+      },
       payload: { paymentMethodId: 'pm_card_visa' },
     })
 

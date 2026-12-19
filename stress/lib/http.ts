@@ -1,3 +1,4 @@
+import crypto from 'k6/crypto'
 import http, { type ObjectBatchRequest } from 'k6/http'
 
 const BASE_URL = __ENV.BASE_URL || 'http://api-gateway:3000'
@@ -9,6 +10,7 @@ export interface IApiRequest {
   query?: Record<string, string | number>
   body?: unknown
   token?: string
+  idempotencyKey?: string
   // Extra tags, e.g. to split one route into the cases a scenario compares
   tags?: Record<string, string>
 }
@@ -34,6 +36,12 @@ function queryOf({ query }: IApiRequest) {
   return `?${pairs.join('&')}`
 }
 
+export function newIdempotencyKey() {
+  const bytes = new Uint8Array(crypto.randomBytes(16))
+
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
+}
+
 // Tagging `name` with the route template keeps one series per route, as metricsPlugin does
 function toRequest(request: IApiRequest): ObjectBatchRequest {
   const headers: Record<string, string> = {}
@@ -41,6 +49,9 @@ function toRequest(request: IApiRequest): ObjectBatchRequest {
   if (request.body !== undefined) headers['Content-Type'] = 'application/json'
 
   if (request.token) headers.Authorization = `Bearer ${request.token}`
+
+  if (request.idempotencyKey)
+    headers['Idempotency-Key'] = request.idempotencyKey
 
   return {
     method: request.method,

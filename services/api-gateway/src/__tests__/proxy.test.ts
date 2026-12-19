@@ -122,6 +122,21 @@ describe('headers', () => {
     })
   })
 
+  it('forwards the Idempotency-Key of a checkout', async () => {
+    const key = '0f8b7c2e-3a4d-4e5f-8a9b-1c2d3e4f5a6b'
+
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/orders',
+      headers: {
+        authorization: `Bearer ${token(app)}`,
+        'idempotency-key': key,
+      },
+    })
+
+    expect(res.json<IEcho>().headers['idempotency-key']).toBe(key)
+  })
+
   it('drops identity and internal headers sent by the client', async () => {
     const forged = {
       'x-user-id': 'victim',

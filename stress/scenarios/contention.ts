@@ -1,9 +1,9 @@
 import { check, sleep } from 'k6'
-import http from 'k6/http'
+import http, { type RefinedResponse, type ResponseType } from 'k6/http'
 import { Counter } from 'k6/metrics'
 import type { Options, Scenario } from 'k6/options'
 import { type ISession, login, loginUsers, vuSession } from '../lib/auth.ts'
-import { send, sendBatch } from '../lib/http.ts'
+import { newIdempotencyKey, send, sendBatch } from '../lib/http.ts'
 import { SUMMARY_TREND_STATS, summary } from '../lib/summary.ts'
 import {
   DEFAULT_LATENCY,
@@ -22,10 +22,14 @@ const BIG_CART_USER = 10
 const BIG_CART_ITEMS = 1000
 const CART_FILL_BATCH = 50
 const DEADLOCK_PRODUCTS = [1, 2]
+// Asking again under the same key until the checkout's outcome is known: well past order-service's deadline
+const RESOLVE_ATTEMPTS = 30
+const RESOLVE_INTERVAL_S = 1
 
 const placed = new Counter('orders_placed')
 const soldOut = new Counter('orders_sold_out')
 const failed = new Counter('orders_failed')
+const unresolved = new Counter('orders_unresolved')
 
 interface ICase {
   traffic: Record<string, Scenario>
@@ -70,7 +74,8 @@ const CASES: Record<string, ICase> = {
   },
   deadlock: {
     traffic: { deadlock: arrivals(rate(50), '30s', 'buyCrossed') },
-    expectedStatuses: [],
+    // 409 CHECKOUT_IN_PROGRESS: a retry after a 504 found the checkout still running
+    expectedStatuses: [409],
     latency: {
       '/api/cart/items': DEFAULT_LATENCY,
       '/api/orders': CHECKOUT_LATENCY,
@@ -88,7 +93,8 @@ const CASES: Record<string, ICase> = {
         exec: 'checkoutBigCart',
       },
     },
-    expectedStatuses: [],
+    // 409 CHECKOUT_IN_PROGRESS: a retry after a 504 found the checkout still running
+    expectedStatuses: [409],
     latency: {
       '/api/cart/items': DEFAULT_LATENCY,
       '/api/orders': CHECKOUT_LATENCY,
@@ -190,23 +196,54 @@ function addToCart(token: string, product: number) {
   return check(added, { 'item added': (r) => r.status === 201 })
 }
 
+function errorCode(response: RefinedResponse<ResponseType | undefined>) {
+  try {
+    return response.json('error')
+  } catch {
+    return undefined
+  }
+}
+
+// A 502/504 from the gateway, or a checkout still running under the key, says nothing about the order yet
+function outcomeUnknown(response: RefinedResponse<ResponseType | undefined>) {
+  return (
+    response.status === 502 ||
+    response.status === 504 ||
+    errorCode(response) === 'CHECKOUT_IN_PROGRESS'
+  )
+}
+
 function checkout(token: string, paymentMethodId = 'pm_card_visa') {
-  const order = send({
-    method: 'POST',
+  const request = {
+    method: 'POST' as const,
     route: '/api/orders',
     body: { paymentMethodId },
     token,
-  })
+    idempotencyKey: newIdempotencyKey(),
+  }
+  let order = send(request)
+
+  for (
+    let attempt = 1;
+    attempt < RESOLVE_ATTEMPTS && outcomeUnknown(order);
+    attempt++
+  ) {
+    sleep(RESOLVE_INTERVAL_S)
+    order = send({ ...request, tags: { attempt: 'retry' } })
+  }
 
   if (order.status === 201) placed.add(1)
-  else if (order.status === 409) soldOut.add(1)
+  else if (errorCode(order) === 'INSUFFICIENT_STOCK') soldOut.add(1)
+  else if (outcomeUnknown(order)) unresolved.add(1)
   else failed.add(1)
 
   check(order, {
-    'order placed or sold out': (r) => r.status === 201 || r.status === 409,
+    'order placed or sold out': (r) =>
+      r.status === 201 || errorCode(r) === 'INSUFFICIENT_STOCK',
+    'outcome known': (r) => !outcomeUnknown(r),
   })
 
-  // A leftover item would ride along in this user's next checkout
+  // A failure is recorded after the cart is restored, so clearing it now cannot be undone later; a leftover item would ride along in this user's next checkout
   if (order.status !== 201)
     send({ method: 'DELETE', route: '/api/cart', token })
 
@@ -296,7 +333,11 @@ export function submitTwice({ sessions }: ISetup) {
     body: { paymentMethodId: 'pm_card_visa' },
     token,
   }
-  const responses = sendBatch([submit, submit])
+  // Two tabs, each with its own key: the cart's atomic checkout decides, not the key
+  const responses = sendBatch([
+    { ...submit, idempotencyKey: newIdempotencyKey() },
+    { ...submit, idempotencyKey: newIdempotencyKey() },
+  ])
   const statuses = responses.map((r) => r.status).sort((a, b) => a - b)
 
   placed.add(statuses.filter((s) => s === 201).length)

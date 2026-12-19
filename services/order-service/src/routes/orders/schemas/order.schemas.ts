@@ -16,6 +16,19 @@ export const PlaceOrderBodySchema = z.object({
   paymentMethodId: z.string().min(1).max(255),
 })
 
+// passthrough keeps Authorization and the other headers the route still reads
+export const PlaceOrderHeadersSchema = z
+  .object({
+    'idempotency-key': z
+      .string()
+      .min(1)
+      .max(255)
+      .describe(
+        'Client-generated key, unique per checkout attempt of this user. A retry with the same key returns the first outcome.',
+      ),
+  })
+  .passthrough()
+
 export const UpdateStatusBodySchema = z.object({
   status: z.enum(ORDER_STATUSES),
 })

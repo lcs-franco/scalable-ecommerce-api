@@ -1,8 +1,10 @@
+import { randomUUID } from 'node:crypto'
 import { createDb } from '@ecommerce/db'
 import { createLogger } from '@ecommerce/logger'
 import type { TopicName } from '@ecommerce/events'
 import { asc, eq, sql } from 'drizzle-orm'
 import { buildApp } from '../app.js'
+import type { ICheckoutOptions } from '../services/order.service.js'
 import { saga } from '../config/saga.js'
 import type { Db } from '../db/index.js'
 import * as schema from '../db/schema.js'
@@ -12,6 +14,11 @@ process.env.JWT_SECRET ??= 'test-secret-must-be-at-least-32-chars!'
 export const TEST_DATABASE_URL =
   process.env.DATABASE_URL ??
   'postgresql://ecommerce:ecommerce_dev@localhost:5432/order_db'
+
+export const DEFAULT_CHECKOUT_OPTIONS: ICheckoutOptions = {
+  deadlineMs: 8000,
+  staleAfterMs: 60_000,
+}
 
 export const PRODUCT_1 = '00000000-0000-0000-0000-000000000101'
 export const PRODUCT_2 = '00000000-0000-0000-0000-000000000102'
@@ -58,6 +65,7 @@ export function mockProductClient() {
 export async function createTestApp(overrides?: {
   cartClient?: ReturnType<typeof mockCartClient>
   productClient?: ReturnType<typeof mockProductClient>
+  checkout?: ICheckoutOptions
 }) {
   const logger = createLogger({ service: 'order-service', level: 'silent' })
   const { db, pool } = createDb({
@@ -72,6 +80,7 @@ export async function createTestApp(overrides?: {
     cartClient: overrides?.cartClient ?? mockCartClient(),
     productClient: overrides?.productClient ?? mockProductClient(),
     createSaga: saga,
+    checkout: overrides?.checkout ?? DEFAULT_CHECKOUT_OPTIONS,
   })
 
   await app.ready()
@@ -105,6 +114,10 @@ export function userToken(
   })
 }
 
+export function idempotencyKey() {
+  return { 'idempotency-key': randomUUID() }
+}
+
 export async function outboxEvents(db: Db, topic?: TopicName) {
   const rows = await db
     .select()
@@ -121,6 +134,7 @@ export async function outboxEvents(db: Db, topic?: TopicName) {
 
 export async function cleanDb(db: Db) {
   await db.execute(sql`DELETE FROM outbox`)
+  await db.execute(sql`DELETE FROM checkout_attempts`)
   await db.execute(sql`DELETE FROM order_items`)
   await db.execute(sql`DELETE FROM orders`)
 }
