@@ -5,7 +5,7 @@ CREATE TABLE "checkout_attempts" (
 	"key" varchar(255) NOT NULL,
 	"fingerprint" varchar(64) NOT NULL,
 	"status" "checkout_attempt_status" DEFAULT 'in_progress' NOT NULL,
-	"claim" integer DEFAULT 1 NOT NULL,
+	"generation" integer DEFAULT 1 NOT NULL,
 	"order_id" uuid,
 	"error_status" integer,
 	"error_code" varchar,
