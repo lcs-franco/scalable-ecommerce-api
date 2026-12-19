@@ -5,6 +5,7 @@ import { ApplicationError } from './errors/ApplicationError.js'
 import { HttpError } from './errors/HttpError.js'
 
 const POSTGRES_QUERY_CANCELED = '57014'
+const POSTGRES_DEADLOCK_DETECTED = '40P01'
 
 export function registerErrorHandler(app: FastifyInstance) {
   app.setErrorHandler((error: FastifyError, _request, reply) => {
@@ -28,6 +29,16 @@ export function registerErrorHandler(app: FastifyInstance) {
       return reply.status(503).send({
         error: CommonErrorCode.QUERY_TIMEOUT,
         message: 'The database query took too long, retry later',
+      })
+    }
+
+    // A deadlock means two transactions lock the same rows in opposite order, a bug to fix: logged as an error
+    if (error.code === POSTGRES_DEADLOCK_DETECTED) {
+      app.log.error(error)
+
+      return reply.status(503).send({
+        error: CommonErrorCode.TRANSACTION_CONFLICT,
+        message: 'The transaction conflicted with another one, retry later',
       })
     }
 

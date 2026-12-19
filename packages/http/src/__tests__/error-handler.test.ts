@@ -153,6 +153,21 @@ describe('registerErrorHandler', () => {
     })
   })
 
+  it('maps a transaction aborted by a deadlock to 503 TRANSACTION_CONFLICT and logs it', async () => {
+    app = await createTestApp(() =>
+      Object.assign(new Error('deadlock detected'), { code: '40P01' }),
+    )
+
+    const res = await app.inject({ method: 'GET', url: '/boom' })
+
+    expect(res.statusCode).toBe(503)
+    expect(res.json()).toEqual({
+      error: 'TRANSACTION_CONFLICT',
+      message: 'The transaction conflicted with another one, retry later',
+    })
+    expect(loggedLines.join('')).toContain('deadlock detected')
+  })
+
   it('maps an unknown error to 500 and logs it', async () => {
     app = await createTestApp(() => new Error('database exploded'))
 
