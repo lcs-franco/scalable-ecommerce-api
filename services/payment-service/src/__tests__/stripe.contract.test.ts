@@ -83,4 +83,26 @@ describe.skipIf(!key)('stripe processor (contract, test mode)', () => {
     expect(first.success).toBe(true)
     expect(second.providerPaymentId).toBe(first.providerPaymentId)
   })
+
+  it('refunds a charge, and replays the refund for the same idempotency key', async () => {
+    const processor = createProcessor()
+    const charge = input('pm_card_visa')
+    const result = await processor.processPayment(charge)
+
+    expect(result.success).toBe(true)
+
+    const refundInput = {
+      providerPaymentId: result.providerPaymentId!,
+      idempotencyKey: `refund-${charge.idempotencyKey}` as const,
+    }
+
+    const first = await processor.refund(refundInput)
+    const second = await processor.refund(refundInput)
+
+    expect(first).toMatchObject({
+      success: true,
+      providerRefundId: expect.stringMatching(/^re_/),
+    })
+    expect(second).toEqual(first)
+  })
 })

@@ -5,7 +5,9 @@ import { asc, eq, sql } from 'drizzle-orm'
 import { buildApp } from '../app.js'
 import type {
   IPaymentProcessor,
+  IRefundInput,
   PaymentResult,
+  RefundResult,
 } from '../payments/payment-processor.js'
 import type { Db } from '../db/index.js'
 import * as schema from '../db/schema.js'
@@ -23,7 +25,12 @@ export const OTHER_USER_ID = '00000000-0000-0000-0000-000000000003'
 
 export function stubProcessor() {
   const calls: Parameters<IPaymentProcessor['processPayment']>[0][] = []
+  const refundCalls: IRefundInput[] = []
   let next: PaymentResult = { success: true, providerPaymentId: 'pi_fake_1' }
+  let nextRefund: RefundResult = {
+    success: true,
+    providerRefundId: 're_fake_1',
+  }
 
   const processor: IPaymentProcessor = {
     name: 'stripe',
@@ -32,13 +39,28 @@ export function stubProcessor() {
 
       return next
     },
+    refund: async (input) => {
+      refundCalls.push(input)
+
+      return nextRefund
+    },
   }
 
   return {
     processor,
     calls,
+    refundCalls,
     willReturn(result: PaymentResult) {
       next = result
+    },
+    willRefund(result: RefundResult) {
+      nextRefund = result
+    },
+    reset() {
+      calls.length = 0
+      refundCalls.length = 0
+      next = { success: true, providerPaymentId: 'pi_fake_1' }
+      nextRefund = { success: true, providerRefundId: 're_fake_1' }
     },
   }
 }
@@ -103,6 +125,17 @@ export function orderPlacedEvent(
     ],
     total: overrides?.total ?? 3000,
     paymentMethodId: overrides?.paymentMethodId ?? 'pm_card_visa',
+  }
+}
+
+export function orderCancelledEvent(
+  event: Pick<ReturnType<typeof orderPlacedEvent>, 'orderId' | 'userId'>,
+) {
+  return {
+    orderId: event.orderId,
+    userId: event.userId,
+    email: DEFAULT_USER_EMAIL,
+    status: 'cancelled' as const,
   }
 }
 
