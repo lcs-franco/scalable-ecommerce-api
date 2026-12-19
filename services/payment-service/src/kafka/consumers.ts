@@ -16,5 +16,12 @@ export async function setupConsumers(deps: IDeps) {
     await paymentService.processOrderPlaced(data)
   })
 
+  await consumer.subscribe(Topics.ORDER_STATUS_CHANGED, async (data) => {
+    if (data.status !== 'cancelled') return
+
+    log.info({ orderId: data.orderId }, 'Order cancelled — settling payment')
+    await paymentService.processOrderCancelled(data)
+  })
+
   await consumer.start()
 }

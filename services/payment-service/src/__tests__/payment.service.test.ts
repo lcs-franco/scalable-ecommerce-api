@@ -5,6 +5,7 @@ import { createFakeProcessor } from '../payments/fake.processor.js'
 import {
   cleanDb,
   createTestApp,
+  orderCancelledEvent,
   orderPlacedEvent,
   outboxEvents,
 } from './helpers.js'
@@ -18,8 +19,7 @@ describe('paymentService.processOrderPlaced', () => {
 
   afterEach(async () => {
     await cleanDb(ctx.db)
-    ctx.stub.calls.length = 0
-    ctx.stub.willReturn({ success: true, providerPaymentId: 'pi_fake_1' })
+    ctx.stub.reset()
   })
 
   afterAll(async () => {
@@ -183,6 +183,225 @@ describe('paymentService.processOrderPlaced', () => {
     expect(row.status).toBe('confirmed')
     expect(ctx.stub.calls).toHaveLength(1)
     expect(await outboxEvents(ctx.db)).toHaveLength(1)
+  })
+})
+
+describe('paymentService.processOrderCancelled', () => {
+  let ctx: Awaited<ReturnType<typeof createTestApp>>
+
+  beforeAll(async () => {
+    ctx = await createTestApp()
+  })
+
+  afterEach(async () => {
+    await cleanDb(ctx.db)
+    ctx.stub.reset()
+  })
+
+  afterAll(async () => {
+    await ctx.app.close()
+    await ctx.pool.end()
+  })
+
+  async function findPayment(orderId: string) {
+    const [row] = await ctx.db
+      .select()
+      .from(payments)
+      .where(eq(payments.orderId, orderId))
+
+    return row
+  }
+
+  function cancelDuringCharge(event: ReturnType<typeof orderPlacedEvent>) {
+    const original = ctx.stub.processor.processPayment
+
+    ctx.stub.processor.processPayment = async (input) => {
+      ctx.stub.processor.processPayment = original
+      await ctx.app.paymentService.processOrderCancelled(
+        orderCancelledEvent(event),
+      )
+
+      return original(input)
+    }
+  }
+
+  it('an order cancelled before payment.confirmed arrives ends with its payment refunded', async () => {
+    const event = orderPlacedEvent()
+
+    cancelDuringCharge(event)
+    await ctx.app.paymentService.processOrderPlaced(event)
+
+    expect(await findPayment(event.orderId)).toMatchObject({
+      status: 'refunded',
+      provider: 'stripe',
+      providerPaymentId: 'pi_fake_1',
+      providerRefundId: 're_fake_1',
+    })
+    expect(ctx.stub.refundCalls).toEqual([
+      {
+        providerPaymentId: 'pi_fake_1',
+        idempotencyKey: `refund-order-${event.orderId}`,
+      },
+    ])
+    expect(await outboxEvents(ctx.db)).toEqual([])
+  })
+
+  it('ends cancelled, not failed, when the charge in flight is declined', async () => {
+    const event = orderPlacedEvent()
+
+    ctx.stub.willReturn({
+      success: false,
+      reason: 'Your card was declined.',
+      providerPaymentId: 'pi_declined',
+    })
+    cancelDuringCharge(event)
+    await ctx.app.paymentService.processOrderPlaced(event)
+
+    expect(await findPayment(event.orderId)).toMatchObject({
+      status: 'cancelled',
+      providerPaymentId: 'pi_declined',
+      failureReason: 'Your card was declined.',
+    })
+    expect(ctx.stub.refundCalls).toEqual([])
+    expect(await outboxEvents(ctx.db)).toEqual([])
+  })
+
+  it('never charges an order cancelled before order.placed arrives', async () => {
+    const event = orderPlacedEvent()
+
+    await ctx.app.paymentService.processOrderCancelled(
+      orderCancelledEvent(event),
+    )
+    await ctx.app.paymentService.processOrderPlaced(event)
+
+    expect(await findPayment(event.orderId)).toMatchObject({
+      status: 'cancelled',
+      userId: event.userId,
+      amount: null,
+    })
+    expect(ctx.stub.calls).toEqual([])
+    expect(ctx.stub.refundCalls).toEqual([])
+    expect(await outboxEvents(ctx.db)).toEqual([])
+  })
+
+  it('refunds a confirmed payment when its order is cancelled', async () => {
+    const event = orderPlacedEvent()
+
+    await ctx.app.paymentService.processOrderPlaced(event)
+    const confirmedEvents = await outboxEvents(ctx.db)
+
+    await ctx.app.paymentService.processOrderCancelled(
+      orderCancelledEvent(event),
+    )
+
+    expect(await findPayment(event.orderId)).toMatchObject({
+      status: 'refunded',
+      providerPaymentId: 'pi_fake_1',
+      providerRefundId: 're_fake_1',
+    })
+    expect(ctx.stub.refundCalls).toEqual([
+      {
+        providerPaymentId: 'pi_fake_1',
+        idempotencyKey: `refund-order-${event.orderId}`,
+      },
+    ])
+    expect(await outboxEvents(ctx.db)).toEqual(confirmedEvents)
+  })
+
+  it('leaves a failed payment untouched', async () => {
+    const event = orderPlacedEvent()
+
+    ctx.stub.willReturn({ success: false, reason: 'Your card was declined.' })
+    await ctx.app.paymentService.processOrderPlaced(event)
+    const before = await findPayment(event.orderId)
+
+    await ctx.app.paymentService.processOrderCancelled(
+      orderCancelledEvent(event),
+    )
+
+    expect(await findPayment(event.orderId)).toEqual(before)
+    expect(ctx.stub.refundCalls).toEqual([])
+  })
+
+  it('refunds only once when the cancellation is redelivered', async () => {
+    const event = orderPlacedEvent()
+
+    await ctx.app.paymentService.processOrderPlaced(event)
+    await ctx.app.paymentService.processOrderCancelled(
+      orderCancelledEvent(event),
+    )
+    await ctx.app.paymentService.processOrderCancelled(
+      orderCancelledEvent(event),
+    )
+
+    expect(ctx.stub.refundCalls).toHaveLength(1)
+    expect((await findPayment(event.orderId)).status).toBe('refunded')
+  })
+
+  it('charges again with the same key and refunds when order.placed is redelivered after a cancel', async () => {
+    const event = orderPlacedEvent()
+
+    await ctx.db.insert(payments).values({
+      orderId: event.orderId,
+      userId: event.userId,
+      userEmail: event.email,
+      amount: event.total,
+      status: 'cancelling',
+    })
+
+    await ctx.app.paymentService.processOrderPlaced(event)
+
+    expect(ctx.stub.calls).toEqual([
+      expect.objectContaining({ idempotencyKey: `order-${event.orderId}` }),
+    ])
+    expect((await findPayment(event.orderId)).status).toBe('refunded')
+    expect(await outboxEvents(ctx.db)).toEqual([])
+  })
+
+  it('marks the payment refund_failed when the processor rejects the refund', async () => {
+    const event = orderPlacedEvent()
+
+    await ctx.app.paymentService.processOrderPlaced(event)
+    ctx.stub.willRefund({ success: false, reason: 'charge disputed' })
+
+    await ctx.app.paymentService.processOrderCancelled(
+      orderCancelledEvent(event),
+    )
+
+    expect(await findPayment(event.orderId)).toMatchObject({
+      status: 'refund_failed',
+      failureReason: 'charge disputed',
+    })
+  })
+
+  it('rethrows and keeps the payment confirmed when the refund call throws, so the event is retried', async () => {
+    const event = orderPlacedEvent()
+
+    await ctx.app.paymentService.processOrderPlaced(event)
+
+    const original = ctx.stub.processor.refund
+
+    ctx.stub.processor.refund = async () => {
+      throw new Error('stripe unreachable')
+    }
+
+    try {
+      await expect(
+        ctx.app.paymentService.processOrderCancelled(
+          orderCancelledEvent(event),
+        ),
+      ).rejects.toThrow('stripe unreachable')
+    } finally {
+      ctx.stub.processor.refund = original
+    }
+
+    expect((await findPayment(event.orderId)).status).toBe('confirmed')
+
+    await ctx.app.paymentService.processOrderCancelled(
+      orderCancelledEvent(event),
+    )
+
+    expect((await findPayment(event.orderId)).status).toBe('refunded')
   })
 })
 
