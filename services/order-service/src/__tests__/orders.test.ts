@@ -516,8 +516,8 @@ describe('order routes', () => {
       const ctx = await createTestApp()
 
       try {
-        await expect(ctx.app.orderService.markAsPaid(orderId)).resolves.toEqual(
-          { paid: true },
+        await expect(ctx.app.orderService.markAsPaid(orderId)).resolves.toBe(
+          'paid',
         )
 
         expect(await statusChanges(ctx.db)).toEqual([
@@ -555,8 +555,8 @@ describe('order routes', () => {
       const ctx = await createTestApp()
 
       try {
-        await expect(ctx.app.orderService.markAsPaid(orderId)).resolves.toEqual(
-          { paid: false, status: 'paid' },
+        await expect(ctx.app.orderService.markAsPaid(orderId)).resolves.toBe(
+          'paid',
         )
         expect(await statusChanges(ctx.db)).toEqual(before)
       } finally {
@@ -570,11 +570,16 @@ describe('order routes', () => {
 
       await setStatus(orderId, 'cancelled')
 
-      await expect(app.orderService.markAsPaid(orderId)).resolves.toEqual({
-        paid: false,
-        status: 'cancelled',
-      })
+      await expect(app.orderService.markAsPaid(orderId)).resolves.toBe(
+        'cancelled',
+      )
       expect(await orderStatus(orderId)).toBe('cancelled')
+    })
+
+    it('should report no status for an unknown order', async () => {
+      await expect(
+        app.orderService.markAsPaid(crypto.randomUUID()),
+      ).resolves.toBeNull()
     })
   })
 

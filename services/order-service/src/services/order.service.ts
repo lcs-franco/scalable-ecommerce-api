@@ -269,10 +269,8 @@ export function createOrderService(deps: IDeps) {
     return updated
   }
 
-  async function markAsPaid(
-    orderId: string,
-  ): Promise<{ paid: true } | { paid: false; status?: OrderStatus }> {
-    if (await transition(orderId, 'pending', 'paid')) return { paid: true }
+  async function markAsPaid(orderId: string): Promise<OrderStatus | null> {
+    if (await transition(orderId, 'pending', 'paid')) return 'paid'
 
     const [current] = await db
       .select({ status: orders.status })
@@ -280,7 +278,7 @@ export function createOrderService(deps: IDeps) {
       .where(eq(orders.id, orderId))
       .limit(1)
 
-    return { paid: false, status: current?.status }
+    return current?.status ?? null
   }
 
   async function markAsCancelled(orderId: string) {
