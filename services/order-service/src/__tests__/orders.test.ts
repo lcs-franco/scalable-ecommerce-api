@@ -17,6 +17,7 @@ import {
   createTestApp,
   DEFAULT_USER_EMAIL,
   DEFAULT_USER_ID,
+  idempotencyKey,
   mockCartClient,
   mockProductClient,
   outboxEvents,
@@ -106,7 +107,10 @@ describe('order routes', () => {
     return target.inject({
       method: 'POST',
       url: '/orders',
-      headers: { authorization: `Bearer ${token ?? userToken(target)}` },
+      headers: {
+        authorization: `Bearer ${token ?? userToken(target)}`,
+        ...idempotencyKey(),
+      },
       payload: { paymentMethodId: PAYMENT_METHOD_ID },
     })
   }
@@ -174,6 +178,7 @@ describe('order routes', () => {
           headers: {
             authorization: `Bearer ${userToken(ctx.app)}`,
             'x-request-id': REQUEST_ID,
+            ...idempotencyKey(),
           },
           payload: { paymentMethodId: PAYMENT_METHOD_ID },
         })
@@ -238,7 +243,10 @@ describe('order routes', () => {
       const res = await app.inject({
         method: 'POST',
         url: '/orders',
-        headers: { authorization: `Bearer ${userToken(app)}` },
+        headers: {
+          authorization: `Bearer ${userToken(app)}`,
+          ...idempotencyKey(),
+        },
         payload,
       })
 

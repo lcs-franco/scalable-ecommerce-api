@@ -17,6 +17,9 @@ import { setupConsumers } from './kafka/consumers.js'
 
 const name = 'order-service'
 
+// Far past the deadline plus the compensation, so a live checkout is never taken over
+const CHECKOUT_STALE_AFTER_MS = 60_000
+
 await runService({ name, config }, async ({ log, onClose, afterListen }) => {
   const { db, pool } = createDb({
     url: config.DATABASE_URL,
@@ -54,6 +57,10 @@ await runService({ name, config }, async ({ log, onClose, afterListen }) => {
       internalServiceToken: config.INTERNAL_SERVICE_TOKEN,
     }),
     createSaga: saga,
+    checkout: {
+      deadlineMs: config.CHECKOUT_DEADLINE_MS,
+      staleAfterMs: CHECKOUT_STALE_AFTER_MS,
+    },
   })
 
   const relay = createOutboxRelay({ db, producer, log })

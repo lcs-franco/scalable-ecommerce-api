@@ -8,6 +8,7 @@ import { MIGRATIONS_FOLDER, type Db } from './db/index.js'
 import { orderRoutes } from './routes/orders/order.routes.js'
 import {
   createOrderService,
+  type ICheckoutOptions,
   type OrderService,
 } from './services/order.service.js'
 
@@ -24,10 +25,11 @@ interface IBuildAppOptions {
   cartClient: ReturnType<typeof createCartClient>
   productClient: ReturnType<typeof createProductClient>
   createSaga: typeof saga
+  checkout: ICheckoutOptions
 }
 
 export async function buildApp(opts: IBuildAppOptions) {
-  const { cartClient, db, productClient, createSaga } = opts
+  const { cartClient, db, productClient, createSaga, checkout } = opts
 
   await runMigrations(db, MIGRATIONS_FOLDER)
 
@@ -38,7 +40,7 @@ export async function buildApp(opts: IBuildAppOptions) {
 
   app.decorate(
     'orderService',
-    createOrderService({ db, cartClient, productClient, createSaga }),
+    createOrderService({ db, cartClient, productClient, createSaga, checkout }),
   )
 
   await app.register(orderRoutes)

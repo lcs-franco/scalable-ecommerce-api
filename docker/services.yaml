@@ -132,6 +132,7 @@ services:
       CART_SERVICE_URL: http://cart-service:3003
       PRODUCT_SERVICE_URL: http://product-service:3002
       INTERNAL_SERVICE_TOKEN: *internal-token
+      CHECKOUT_DEADLINE_MS: ${CHECKOUT_DEADLINE_MS:-8000}
     depends_on:
       postgres: { condition: service_healthy }
       kafka-init: { condition: service_completed_successfully }

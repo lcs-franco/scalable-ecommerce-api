@@ -12,8 +12,26 @@ import type { createCartClient } from '../clients/cart.client.js'
 import type { createProductClient } from '../clients/product.client.js'
 import { saga } from '../config/saga.js'
 import type { Db } from '../db/index.js'
-import { orderItems, orders, type OrderStatus } from '../db/schema.js'
-import { InvalidStatusTransition, OrderNotFound } from '../errors/index.js'
+import {
+  checkoutAttempts,
+  orderItems,
+  orders,
+  type OrderStatus,
+} from '../db/schema.js'
+import {
+  ApplicationError,
+  CheckoutDeadlineExceeded,
+  CheckoutInProgress,
+  IdempotencyKeyReused,
+  InvalidStatusTransition,
+  OrderNotFound,
+  RecordedCheckoutFailure,
+} from '../errors/index.js'
+import {
+  createCheckoutAttempts,
+  type IClaim,
+  requestFingerprint,
+} from './checkout-attempts.js'
 
 export interface IListOptions {
   userId?: string
@@ -32,11 +50,29 @@ const VALID_TRANSITIONS: Record<OrderStatus, OrderStatus[]> = {
   cancelled: [],
 }
 
+export interface ICheckoutOptions {
+  // Below the gateway's UPSTREAM_TIMEOUT_MS, so a checkout stops while its client still waits
+  deadlineMs: number
+  // An in-progress attempt older than this was left by a crash, and its key may run again
+  staleAfterMs: number
+}
+
+export interface IPlaceOrderInput {
+  user: Pick<ITokenPayload, 'userId' | 'email'>
+  userToken: string
+  idempotencyKey: string
+  paymentMethodId: string
+  requestId?: string
+}
+
+type CheckoutAttempt = typeof checkoutAttempts.$inferSelect
+
 interface IDeps {
   db: Db
   cartClient: ReturnType<typeof createCartClient>
   productClient: ReturnType<typeof createProductClient>
   createSaga: typeof saga
+  checkout: ICheckoutOptions
 }
 
 function enqueueStatusChanged(tx: OutboxDb, order: Order) {
@@ -54,27 +90,85 @@ function enqueueStatusChanged(tx: OutboxDb, order: Order) {
 }
 
 export function createOrderService(deps: IDeps) {
-  const { db, cartClient, productClient, createSaga } = deps
+  const { db, cartClient, productClient, createSaga, checkout } = deps
+  const attempts = createCheckoutAttempts(db, checkout.staleAfterMs)
 
-  async function placeOrder(
-    user: Pick<ITokenPayload, 'userId' | 'email'>,
-    userToken: string,
-    paymentMethodId: string,
-    requestId?: string,
+  function startDeadline() {
+    const expiresAt = performance.now() + checkout.deadlineMs
+
+    return () => {
+      if (performance.now() >= expiresAt) throw new CheckoutDeadlineExceeded()
+    }
+  }
+
+  function replay(recorded: CheckoutAttempt, fingerprint: string) {
+    if (recorded.fingerprint !== fingerprint) throw new IdempotencyKeyReused()
+
+    if (recorded.status === 'succeeded' && recorded.orderId) {
+      return findById(recorded.orderId)
+    }
+
+    if (recorded.status === 'failed') {
+      throw new RecordedCheckoutFailure({
+        statusCode: recorded.errorStatus ?? 500,
+        code: recorded.errorCode ?? '',
+        message: recorded.errorMessage ?? '',
+      })
+    }
+
+    throw new CheckoutInProgress()
+  }
+
+  async function placeOrder(input: IPlaceOrderInput) {
+    const checkDeadline = startDeadline()
+    const fingerprint = requestFingerprint({
+      paymentMethodId: input.paymentMethodId,
+    })
+    const claimed = await attempts.claim(
+      input.user.userId,
+      input.idempotencyKey,
+      fingerprint,
+    )
+
+    if ('recorded' in claimed) return replay(claimed.recorded, fingerprint)
+
+    try {
+      return await runCheckout(claimed.owned, input, checkDeadline)
+    } catch (error) {
+      // A domain failure is the answer to this key; anything else may be transient, so a retry runs again
+      if (error instanceof ApplicationError) {
+        await attempts.fail(claimed.owned, error)
+      } else {
+        await attempts.release(claimed.owned)
+      }
+
+      throw error
+    }
+  }
+
+  async function runCheckout(
+    owned: IClaim,
+    input: IPlaceOrderInput,
+    checkDeadline: () => void,
   ) {
+    const { user, userToken, paymentMethodId, requestId } = input
     const { userId, email } = user
     const s = createSaga()
 
     return s.run(async () => {
+      checkDeadline()
+
       const cart = await cartClient.checkout(userId, requestId)
 
       s.addCompensation(() => cartClient.restore(cart, userToken, requestId))
+      checkDeadline()
 
       const validatedItems = await productClient.validateOrder(cart, requestId)
 
       s.addCompensation(() =>
         productClient.restoreStock(validatedItems, requestId),
       )
+      checkDeadline()
 
       const total = validatedItems.reduce(
         (sum, item) => sum + item.price * item.quantity,
@@ -113,6 +207,8 @@ export function createOrderService(deps: IDeps) {
           },
           { key: order.id },
         )
+
+        await attempts.succeed(tx, owned, order.id)
 
         return { ...order, items: insertedItems }
       })
