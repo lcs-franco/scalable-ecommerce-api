@@ -13,7 +13,15 @@ export async function setupConsumers(deps: IDeps) {
 
   await consumer.subscribe(Topics.PAYMENT_CONFIRMED, async (data) => {
     log.info({ orderId: data.orderId }, 'Payment confirmed — marking as paid')
-    await orderService.markAsPaid(data.orderId)
+    const result = await orderService.markAsPaid(data.orderId)
+
+    // A cancelled order's charge is refunded by payment-service on order.status-changed.
+    if (!result.paid) {
+      log.warn(
+        { orderId: data.orderId, status: result.status },
+        'Payment confirmed for an order that is no longer pending',
+      )
+    }
   })
 
   await consumer.subscribe(Topics.PAYMENT_FAILED, async (data) => {

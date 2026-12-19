@@ -149,4 +149,40 @@ describe('order-service on the broker', () => {
       WAIT,
     )
   })
+
+  it('warns with the current status when payment.confirmed arrives for a cancelled order', async () => {
+    const orderId = await placeOrder()
+
+    await ctx.app.inject({
+      method: 'PATCH',
+      url: `/orders/${orderId}/status`,
+      headers: { authorization: `Bearer ${adminToken(ctx.app)}` },
+      payload: { status: 'cancelled' },
+    })
+
+    const warn = vi.spyOn(ctx.app.log, 'warn')
+
+    try {
+      await producer.publish(Topics.PAYMENT_CONFIRMED, {
+        ...recipient,
+        orderId,
+        paymentId: crypto.randomUUID(),
+        amount: 3000,
+        provider: 'stripe',
+      })
+
+      await vi.waitFor(
+        () =>
+          expect(warn).toHaveBeenCalledWith(
+            { orderId, status: 'cancelled' },
+            expect.any(String),
+          ),
+        WAIT,
+      )
+    } finally {
+      warn.mockRestore()
+    }
+
+    expect(await orderStatus(orderId)).toBe('cancelled')
+  })
 })
