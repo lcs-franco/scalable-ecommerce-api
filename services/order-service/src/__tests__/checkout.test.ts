@@ -215,6 +215,29 @@ describe('checkout idempotency and deadline', () => {
     })
   })
 
+  it('should answer 500 instead of replaying a failed attempt with no recorded failure', async () => {
+    const cartClient = mockCartClient()
+
+    cartClient.checkout = async () => {
+      throw new CartEmpty()
+    }
+
+    await withApp({ cartClient }, async (ctx) => {
+      const key = randomUUID()
+
+      await checkout(ctx, key)
+      await shared.db
+        .update(checkoutAttempts)
+        .set({ errorCode: null })
+        .where(eq(checkoutAttempts.key, key))
+
+      const retry = await checkout(ctx, key)
+
+      expect(retry.statusCode).toBe(500)
+      expect(retry.json().error).toBe('INTERNAL_SERVER_ERROR')
+    })
+  })
+
   it('should release the key after an unexpected failure, so a retry runs again', async () => {
     const productClient = mockProductClient()
     const { validateOrder } = productClient

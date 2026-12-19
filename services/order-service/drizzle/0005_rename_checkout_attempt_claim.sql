@@ -1,0 +1,1 @@
+ALTER TABLE "checkout_attempts" RENAME COLUMN "claim" TO "generation";

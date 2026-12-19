@@ -12,24 +12,17 @@ import type { createCartClient } from '../clients/cart.client.js'
 import type { createProductClient } from '../clients/product.client.js'
 import { saga } from '../config/saga.js'
 import type { Db } from '../db/index.js'
-import {
-  checkoutAttempts,
-  orderItems,
-  orders,
-  type OrderStatus,
-} from '../db/schema.js'
+import { orderItems, orders, type OrderStatus } from '../db/schema.js'
 import {
   ApplicationError,
   CheckoutDeadlineExceeded,
-  CheckoutInProgress,
-  IdempotencyKeyReused,
   InvalidStatusTransition,
   OrderNotFound,
-  RecordedCheckoutFailure,
 } from '../errors/index.js'
 import {
   createCheckoutAttempts,
-  type IClaim,
+  type IOwnedAttempt,
+  replay,
   requestFingerprint,
 } from './checkout-attempts.js'
 
@@ -65,8 +58,6 @@ export interface IPlaceOrderInput {
   requestId?: string
 }
 
-type CheckoutAttempt = typeof checkoutAttempts.$inferSelect
-
 interface IDeps {
   db: Db
   cartClient: ReturnType<typeof createCartClient>
@@ -101,24 +92,6 @@ export function createOrderService(deps: IDeps) {
     }
   }
 
-  function replay(recorded: CheckoutAttempt, fingerprint: string) {
-    if (recorded.fingerprint !== fingerprint) throw new IdempotencyKeyReused()
-
-    if (recorded.status === 'succeeded' && recorded.orderId) {
-      return findById(recorded.orderId)
-    }
-
-    if (recorded.status === 'failed') {
-      throw new RecordedCheckoutFailure({
-        statusCode: recorded.errorStatus ?? 500,
-        code: recorded.errorCode ?? '',
-        message: recorded.errorMessage ?? '',
-      })
-    }
-
-    throw new CheckoutInProgress()
-  }
-
   async function placeOrder(input: IPlaceOrderInput) {
     const checkDeadline = startDeadline()
     const fingerprint = requestFingerprint({
@@ -130,7 +103,9 @@ export function createOrderService(deps: IDeps) {
       fingerprint,
     )
 
-    if ('recorded' in claimed) return replay(claimed.recorded, fingerprint)
+    if ('recorded' in claimed) {
+      return findById(replay(claimed.recorded, fingerprint))
+    }
 
     try {
       return await runCheckout(claimed.owned, input, checkDeadline)
@@ -147,7 +122,7 @@ export function createOrderService(deps: IDeps) {
   }
 
   async function runCheckout(
-    owned: IClaim,
+    owned: IOwnedAttempt,
     input: IPlaceOrderInput,
     checkDeadline: () => void,
   ) {
