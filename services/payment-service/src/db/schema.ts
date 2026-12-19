@@ -13,6 +13,11 @@ export const paymentStatusEnum = pgEnum('payment_status', [
   'pending',
   'confirmed',
   'failed',
+  // Order cancelled while its charge may be in flight; the order.placed consumer settles it.
+  'cancelling',
+  'cancelled',
+  'refunded',
+  'refund_failed',
 ])
 
 export const payments = pgTable('payments', {
@@ -20,10 +25,12 @@ export const payments = pgTable('payments', {
   orderId: uuid('order_id').notNull().unique(),
   userId: uuid('user_id').notNull(),
   userEmail: varchar('user_email').notNull(),
-  amount: integer('amount').notNull(),
+  // Null when the order was cancelled before order.placed arrived.
+  amount: integer('amount'),
   status: paymentStatusEnum('status').notNull().default('pending'),
   provider: text('provider').$type<ProviderName>(),
   providerPaymentId: varchar('provider_payment_id'),
+  providerRefundId: varchar('provider_refund_id'),
   failureReason: text('failure_reason'),
   createdAt: timestamp('created_at', { withTimezone: true })
     .notNull()
