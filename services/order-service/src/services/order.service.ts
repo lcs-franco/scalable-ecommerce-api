@@ -44,7 +44,6 @@ const VALID_TRANSITIONS: Record<OrderStatus, OrderStatus[]> = {
 }
 
 export interface ICheckoutOptions {
-  // Below the gateway's UPSTREAM_TIMEOUT_MS, so a checkout stops while its client still waits
   deadlineMs: number
   // An in-progress attempt older than this was left by a crash, and its key may run again
   staleAfterMs: number

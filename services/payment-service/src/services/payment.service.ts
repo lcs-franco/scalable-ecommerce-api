@@ -144,7 +144,6 @@ export function createPaymentService(deps: IDeps) {
     })
   }
 
-  // The order was cancelled while this charge ran: undo it instead of reporting it.
   async function settleCancelling(
     payment: Payment,
     providerResult: PaymentResult,

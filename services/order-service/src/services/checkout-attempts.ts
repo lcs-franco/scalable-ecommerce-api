@@ -95,7 +95,7 @@ export function createCheckoutAttempts(db: Db, staleAfterMs: number) {
     return owned
   }
 
-  // Takes the key, or returns what is recorded under it; a stale in-progress attempt is taken over
+  // A stale in-progress attempt was left by a crash, so it is taken over
   async function claim(
     userId: string,
     key: string,
