@@ -1,7 +1,7 @@
 import { check } from 'k6'
 import type { Options } from 'k6/options'
 import { type ISession, loginUsers, vuSession } from '../lib/auth.ts'
-import { send } from '../lib/http.ts'
+import { newIdempotencyKey, send } from '../lib/http.ts'
 import { SUMMARY_TREND_STATS, summary } from '../lib/summary.ts'
 import { DEFAULT_LATENCY, thresholds } from '../lib/thresholds.ts'
 import { pickProduct, uuid } from '../lib/world.ts'
@@ -67,6 +67,7 @@ export default function (sessions: ISession[]) {
     route: '/api/orders',
     body: { paymentMethodId: 'pm_card_visa' },
     token,
+    idempotencyKey: newIdempotencyKey(),
   })
 
   const placed = check(order, { 'order placed': (r) => r.status === 201 })
