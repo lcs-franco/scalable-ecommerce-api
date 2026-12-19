@@ -8,6 +8,7 @@ import {
   IdempotencyKeyReused,
   RecordedCheckoutFailure,
 } from '../errors/index.js'
+import type { IPlaceOrderInput } from './order.service.js'
 
 type CheckoutAttempt = typeof checkoutAttempts.$inferSelect
 
@@ -20,8 +21,12 @@ type ClaimResult = { owned: IOwnedAttempt } | { recorded: CheckoutAttempt }
 
 type Tx = Parameters<Parameters<Db['transaction']>[0]>[0]
 
-export function requestFingerprint(body: unknown) {
-  return createHash('sha256').update(JSON.stringify(body)).digest('hex')
+export function requestFingerprint({
+  paymentMethodId,
+}: Pick<IPlaceOrderInput, 'paymentMethodId'>) {
+  return createHash('sha256')
+    .update(JSON.stringify({ paymentMethodId }))
+    .digest('hex')
 }
 
 function failureColumns({ statusCode, code, message }: ICheckoutFailure) {

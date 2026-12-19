@@ -94,9 +94,7 @@ export function createOrderService(deps: IDeps) {
 
   async function placeOrder(input: IPlaceOrderInput) {
     const checkDeadline = startDeadline()
-    const fingerprint = requestFingerprint({
-      paymentMethodId: input.paymentMethodId,
-    })
+    const fingerprint = requestFingerprint(input)
     const claimed = await attempts.claim(
       input.user.userId,
       input.idempotencyKey,
