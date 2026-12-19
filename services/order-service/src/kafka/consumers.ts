@@ -15,8 +15,9 @@ export async function setupConsumers(deps: IDeps) {
     log.info({ orderId: data.orderId }, 'Payment confirmed — marking as paid')
     const result = await orderService.markAsPaid(data.orderId)
 
-    // A cancelled order's charge is refunded by payment-service on order.status-changed.
-    if (!result.paid) {
+    // An order already paid is a redelivery. A cancelled order's charge is
+    // refunded by payment-service on order.status-changed.
+    if (!result.paid && result.status !== 'paid') {
       log.warn(
         { orderId: data.orderId, status: result.status },
         'Payment confirmed for an order that is no longer pending',
