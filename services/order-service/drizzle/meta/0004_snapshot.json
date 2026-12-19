@@ -41,8 +41,8 @@
           "notNull": true,
           "default": "'in_progress'"
         },
-        "claim": {
-          "name": "claim",
+        "generation": {
+          "name": "generation",
           "type": "integer",
           "primaryKey": false,
           "notNull": true,

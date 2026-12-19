@@ -81,7 +81,7 @@ export const checkoutAttempts = pgTable(
       .notNull()
       .default('in_progress'),
     // Bumped when a stale attempt is taken over, so the run that lost it cannot record an outcome
-    claim: integer('claim').notNull().default(1),
+    generation: integer('generation').notNull().default(1),
     orderId: uuid('order_id').references(() => orders.id),
     errorStatus: integer('error_status'),
     errorCode: varchar('error_code'),

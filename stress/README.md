@@ -61,12 +61,12 @@ stress/scripts/verify.sh --since '<timestamp>' --watched-initial '{100,52,…}'
 
 `attack.sh` records the run start (Postgres clock) and the stock of products 0–9, removes every toxic, runs k6 from its official image (service `k6`, profile `k6`, no resource limits), then `verify.sh`, then lists the `die`/`oom` Docker events of the stack's containers during the run. It exits non-zero if k6 failed (a threshold crossed: errors or latency), an invariant does not hold or a container died (services restart on failure, so a crash would otherwise show only as a few errors); any of these means the platform broke. k6 pushes its metrics to Prometheus (remote write, k6 row in the Grafana dashboard) only when the `prometheus` container is running.
 
-`verify.sh` polls until the run settles (no pending run order, no unpublished outbox event) or `VERIFY_TIMEOUT` passes, then `checks/after-run.sql` asserts, over orders created since the run start:
+`verify.sh` polls until the run settles (no pending run order, no `pending` or `cancelling` payment for one, no unpublished outbox event) or `VERIFY_TIMEOUT` passes, then `checks/after-run.sql` asserts, over orders created since the run start:
 
 - no product has negative stock;
 - each watched product (0–9; 0 is the hot one): initial stock − quantity sold in non-cancelled run orders = final stock;
 - every run order is `paid` or `cancelled`;
-- a `paid` order has a `confirmed` payment, and a `cancelled` one has none (nothing refunds it);
+- a `paid` order has a `confirmed` payment, and a `cancelled` one does not keep one (payment-service refunds it);
 - every `cancelled` run order has its row in `stock_restorations` (the restore's idempotency ledger, never purged), and no other run order has one;
 - no unpublished event in the user, order or payment outbox.
 

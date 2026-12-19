@@ -13,7 +13,6 @@ export const paymentStatusEnum = pgEnum('payment_status', [
   'pending',
   'confirmed',
   'failed',
-  // Order cancelled while its charge may be in flight; the order.placed consumer settles it.
   'cancelling',
   'cancelled',
   'refunded',

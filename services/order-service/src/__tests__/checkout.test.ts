@@ -3,7 +3,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { eq, sql } from 'drizzle-orm'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { checkoutAttempts, orders } from '../db/schema.js'
-import { CartEmpty } from '../errors/index.js'
+import { CartEmpty, TransactionConflict } from '../errors/index.js'
 import {
   cleanDb,
   createTestApp,
@@ -215,6 +215,29 @@ describe('checkout idempotency and deadline', () => {
     })
   })
 
+  it('should answer 500 instead of replaying a failed attempt with no recorded failure', async () => {
+    const cartClient = mockCartClient()
+
+    cartClient.checkout = async () => {
+      throw new CartEmpty()
+    }
+
+    await withApp({ cartClient }, async (ctx) => {
+      const key = randomUUID()
+
+      await checkout(ctx, key)
+      await shared.db
+        .update(checkoutAttempts)
+        .set({ errorCode: null })
+        .where(eq(checkoutAttempts.key, key))
+
+      const retry = await checkout(ctx, key)
+
+      expect(retry.statusCode).toBe(500)
+      expect(retry.json().error).toBe('INTERNAL_SERVER_ERROR')
+    })
+  })
+
   it('should release the key after an unexpected failure, so a retry runs again', async () => {
     const productClient = mockProductClient()
     const { validateOrder } = productClient
@@ -240,16 +263,46 @@ describe('checkout idempotency and deadline', () => {
     })
   })
 
+  it('should release the key after a transaction conflict, so a retry runs again', async () => {
+    const productClient = mockProductClient()
+    const { validateOrder } = productClient
+    let conflictNext = true
+
+    productClient.validateOrder = async (items, requestId) => {
+      if (conflictNext) {
+        conflictNext = false
+        throw new TransactionConflict()
+      }
+
+      return validateOrder(items, requestId)
+    }
+
+    await withApp({ productClient }, async (ctx) => {
+      const key = randomUUID()
+      const first = await checkout(ctx, key)
+      const retry = await checkout(ctx, key)
+
+      expect(first.statusCode).toBe(503)
+      expect(first.json().error).toBe('TRANSACTION_CONFLICT')
+      expect(retry.statusCode).toBe(201)
+      expect(await orderCount()).toBe(1)
+    })
+  })
+
   describe('deadline', () => {
     const deadline = { ...DEFAULT_CHECKOUT_OPTIONS, deadlineMs: 50 }
 
-    it('should stop before placing the order, restore cart and stock, and replay the failure', async () => {
+    it('should stop before placing the order, restore cart and stock, and run again on a retry', async () => {
       const cart = countingCartClient()
       const product = countingProductClient()
       const { validateOrder } = product.productClient
+      let slow = true
 
       product.productClient.validateOrder = async (items, requestId) => {
-        await sleep(100)
+        if (slow) {
+          slow = false
+          await sleep(100)
+        }
 
         return validateOrder(items, requestId)
       }
@@ -273,11 +326,10 @@ describe('checkout idempotency and deadline', () => {
 
           const retry = await checkout(ctx, key)
 
-          expect(retry.statusCode).toBe(503)
-          expect(retry.json()).toEqual(res.json())
-          expect(cart.calls.checkout).toBe(1)
-          expect(product.calls.validateOrder).toBe(1)
-          expect(await orderCount()).toBe(0)
+          expect(retry.statusCode).toBe(201)
+          expect(cart.calls.checkout).toBe(2)
+          expect(product.calls.validateOrder).toBe(2)
+          expect(await orderCount()).toBe(1)
         },
       )
     })

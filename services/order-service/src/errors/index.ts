@@ -6,6 +6,9 @@ export { IdempotencyKeyReused } from './application/IdempotencyKeyReused.js'
 export { InsufficientStock } from './application/InsufficientStock.js'
 export { InvalidStatusTransition } from './application/InvalidStatusTransition.js'
 export { OrderNotFound } from './application/OrderNotFound.js'
-export { RecordedCheckoutFailure } from './application/RecordedCheckoutFailure.js'
+export {
+  type ICheckoutFailure,
+  RecordedCheckoutFailure,
+} from './application/RecordedCheckoutFailure.js'
 export { TransactionConflict } from './application/TransactionConflict.js'
 export { ErrorCode } from './ErrorCode.js'

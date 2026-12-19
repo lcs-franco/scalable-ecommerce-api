@@ -12,24 +12,17 @@ import type { createCartClient } from '../clients/cart.client.js'
 import type { createProductClient } from '../clients/product.client.js'
 import { saga } from '../config/saga.js'
 import type { Db } from '../db/index.js'
-import {
-  checkoutAttempts,
-  orderItems,
-  orders,
-  type OrderStatus,
-} from '../db/schema.js'
+import { orderItems, orders, type OrderStatus } from '../db/schema.js'
 import {
   ApplicationError,
   CheckoutDeadlineExceeded,
-  CheckoutInProgress,
-  IdempotencyKeyReused,
   InvalidStatusTransition,
   OrderNotFound,
-  RecordedCheckoutFailure,
 } from '../errors/index.js'
 import {
   createCheckoutAttempts,
-  type IClaim,
+  type IOwnedAttempt,
+  replay,
   requestFingerprint,
 } from './checkout-attempts.js'
 
@@ -51,7 +44,6 @@ const VALID_TRANSITIONS: Record<OrderStatus, OrderStatus[]> = {
 }
 
 export interface ICheckoutOptions {
-  // Below the gateway's UPSTREAM_TIMEOUT_MS, so a checkout stops while its client still waits
   deadlineMs: number
   // An in-progress attempt older than this was left by a crash, and its key may run again
   staleAfterMs: number
@@ -64,8 +56,6 @@ export interface IPlaceOrderInput {
   paymentMethodId: string
   requestId?: string
 }
-
-type CheckoutAttempt = typeof checkoutAttempts.$inferSelect
 
 interface IDeps {
   db: Db
@@ -101,42 +91,24 @@ export function createOrderService(deps: IDeps) {
     }
   }
 
-  function replay(recorded: CheckoutAttempt, fingerprint: string) {
-    if (recorded.fingerprint !== fingerprint) throw new IdempotencyKeyReused()
-
-    if (recorded.status === 'succeeded' && recorded.orderId) {
-      return findById(recorded.orderId)
-    }
-
-    if (recorded.status === 'failed') {
-      throw new RecordedCheckoutFailure({
-        statusCode: recorded.errorStatus ?? 500,
-        code: recorded.errorCode ?? '',
-        message: recorded.errorMessage ?? '',
-      })
-    }
-
-    throw new CheckoutInProgress()
-  }
-
   async function placeOrder(input: IPlaceOrderInput) {
     const checkDeadline = startDeadline()
-    const fingerprint = requestFingerprint({
-      paymentMethodId: input.paymentMethodId,
-    })
+    const fingerprint = requestFingerprint(input)
     const claimed = await attempts.claim(
       input.user.userId,
       input.idempotencyKey,
       fingerprint,
     )
 
-    if ('recorded' in claimed) return replay(claimed.recorded, fingerprint)
+    if ('recorded' in claimed) {
+      return findById(replay(claimed.recorded, fingerprint))
+    }
 
     try {
       return await runCheckout(claimed.owned, input, checkDeadline)
     } catch (error) {
-      // A domain failure is the answer to this key; anything else may be transient, so a retry runs again
-      if (error instanceof ApplicationError) {
+      // Only a 4xx is this key's answer: a 5xx may be transient, and the saga has already compensated
+      if (error instanceof ApplicationError && error.statusCode < 500) {
         await attempts.fail(claimed.owned, error)
       } else {
         await attempts.release(claimed.owned)
@@ -147,7 +119,7 @@ export function createOrderService(deps: IDeps) {
   }
 
   async function runCheckout(
-    owned: IClaim,
+    owned: IOwnedAttempt,
     input: IPlaceOrderInput,
     checkDeadline: () => void,
   ) {
@@ -296,10 +268,8 @@ export function createOrderService(deps: IDeps) {
     return updated
   }
 
-  async function markAsPaid(
-    orderId: string,
-  ): Promise<{ paid: true } | { paid: false; status?: OrderStatus }> {
-    if (await transition(orderId, 'pending', 'paid')) return { paid: true }
+  async function markAsPaid(orderId: string): Promise<OrderStatus | null> {
+    if (await transition(orderId, 'pending', 'paid')) return 'paid'
 
     const [current] = await db
       .select({ status: orders.status })
@@ -307,7 +277,7 @@ export function createOrderService(deps: IDeps) {
       .where(eq(orders.id, orderId))
       .limit(1)
 
-    return { paid: false, status: current?.status }
+    return current?.status ?? null
   }
 
   async function markAsCancelled(orderId: string) {

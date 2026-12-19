@@ -1,29 +1,68 @@
-import type { ApplicationError } from '@ecommerce/http'
 import { and, eq, lt, sql } from 'drizzle-orm'
 import { createHash } from 'node:crypto'
 import type { Db } from '../db/index.js'
 import { checkoutAttempts } from '../db/schema.js'
-import { CheckoutInProgress } from '../errors/index.js'
+import {
+  CheckoutInProgress,
+  type ICheckoutFailure,
+  IdempotencyKeyReused,
+  RecordedCheckoutFailure,
+} from '../errors/index.js'
+import type { IPlaceOrderInput } from './order.service.js'
 
-type Attempt = typeof checkoutAttempts.$inferSelect
+type CheckoutAttempt = typeof checkoutAttempts.$inferSelect
 
-export interface IClaim {
+export interface IOwnedAttempt {
   id: string
-  claim: number
+  generation: number
 }
 
-type ClaimResult = { owned: IClaim } | { recorded: Attempt }
+type ClaimResult = { owned: IOwnedAttempt } | { recorded: CheckoutAttempt }
 
 type Tx = Parameters<Parameters<Db['transaction']>[0]>[0]
 
-export function requestFingerprint(body: unknown) {
-  return createHash('sha256').update(JSON.stringify(body)).digest('hex')
+export function requestFingerprint({
+  paymentMethodId,
+}: Pick<IPlaceOrderInput, 'paymentMethodId'>) {
+  return createHash('sha256')
+    .update(JSON.stringify({ paymentMethodId }))
+    .digest('hex')
 }
 
-function ownedBy({ id, claim }: IClaim) {
+function failureColumns({ statusCode, code, message }: ICheckoutFailure) {
+  return { errorStatus: statusCode, errorCode: code, errorMessage: message }
+}
+
+function recordedFailure(attempt: CheckoutAttempt): ICheckoutFailure {
+  const { errorStatus, errorCode, errorMessage } = attempt
+
+  if (errorStatus === null || errorCode === null || errorMessage === null) {
+    throw new Error(
+      `Checkout attempt ${attempt.id} is failed but has no recorded failure`,
+    )
+  }
+
+  return { statusCode: errorStatus, code: errorCode, message: errorMessage }
+}
+
+export function replay(recorded: CheckoutAttempt, fingerprint: string): string {
+  if (recorded.fingerprint !== fingerprint) throw new IdempotencyKeyReused()
+
+  if (recorded.status === 'succeeded' && recorded.orderId) {
+    return recorded.orderId
+  }
+
+  if (recorded.status === 'failed') {
+    throw new RecordedCheckoutFailure(recordedFailure(recorded))
+  }
+
+  throw new CheckoutInProgress()
+}
+
+function ownedBy({ id, generation }: IOwnedAttempt) {
   return and(
     eq(checkoutAttempts.id, id),
-    eq(checkoutAttempts.claim, claim),
+    eq(checkoutAttempts.generation, generation),
     eq(checkoutAttempts.status, 'in_progress'),
   )
 }
@@ -36,7 +75,7 @@ export function createCheckoutAttempts(db: Db, staleAfterMs: number) {
       .onConflictDoUpdate({
         target: [checkoutAttempts.userId, checkoutAttempts.key],
         set: {
-          claim: sql`${checkoutAttempts.claim} + 1`,
+          generation: sql`${checkoutAttempts.generation} + 1`,
           updatedAt: sql`now()`,
         },
         setWhere: and(
@@ -48,12 +87,15 @@ export function createCheckoutAttempts(db: Db, staleAfterMs: number) {
           ),
         ),
       })
-      .returning({ id: checkoutAttempts.id, claim: checkoutAttempts.claim })
+      .returning({
+        id: checkoutAttempts.id,
+        generation: checkoutAttempts.generation,
+      })
 
     return owned
   }
 
-  // Takes the key, or returns what is recorded under it; a stale in-progress attempt is taken over
+  // A stale in-progress attempt was left by a crash, so it is taken over
   async function claim(
     userId: string,
     key: string,
@@ -81,7 +123,7 @@ export function createCheckoutAttempts(db: Db, staleAfterMs: number) {
     throw new CheckoutInProgress()
   }
 
-  async function succeed(tx: Tx, owned: IClaim, orderId: string) {
+  async function succeed(tx: Tx, owned: IOwnedAttempt, orderId: string) {
     const [marked] = await tx
       .update(checkoutAttempts)
       .set({ status: 'succeeded', orderId, updatedAt: sql`now()` })
@@ -92,20 +134,18 @@ export function createCheckoutAttempts(db: Db, staleAfterMs: number) {
     if (!marked) throw new CheckoutInProgress()
   }
 
-  async function fail(owned: IClaim, error: ApplicationError) {
+  async function fail(owned: IOwnedAttempt, failure: ICheckoutFailure) {
     await db
       .update(checkoutAttempts)
       .set({
         status: 'failed',
-        errorStatus: error.statusCode,
-        errorCode: error.code,
-        errorMessage: error.message,
+        ...failureColumns(failure),
         updatedAt: sql`now()`,
       })
       .where(ownedBy(owned))
   }
 
-  async function release(owned: IClaim) {
+  async function release(owned: IOwnedAttempt) {
     await db.delete(checkoutAttempts).where(ownedBy(owned))
   }
 

@@ -17,8 +17,16 @@ SELECT db || '.outbox (unpublished)' AS what, n
 FROM unnest('{user_db,order_db,payment_db}'::text[]) db
 CROSS JOIN LATERAL dblink(:'conn' || db, 'SELECT count(*) FROM outbox WHERE published_at IS NULL') AS t(n bigint);
 
+CREATE TEMP TABLE run_payments AS
+SELECT * FROM dblink(:'conn' || 'payment_db', format(
+  'SELECT order_id, status::text FROM payments WHERE order_id = ANY (%L::uuid[])',
+  (SELECT coalesce(array_agg(id), '{}') FROM run_orders)
+)) AS p(order_id uuid, status text);
+
 \if :poll
+-- A refund enqueues nothing, so an empty outbox does not mean payment-service has settled
 SELECT NOT EXISTS (SELECT FROM run_orders WHERE status = 'pending')
+   AND NOT EXISTS (SELECT FROM run_payments WHERE status IN ('pending', 'cancelling'))
    AND NOT EXISTS (SELECT FROM leftovers WHERE n > 0) AS settled;
 \else
 CREATE TEMP TABLE watched AS
@@ -38,14 +46,11 @@ SELECT w.product, w.initial, s.watched_final[w.product + 1] AS final,
                  WHERE i.product_id = w.id AND o.status <> 'cancelled'), 0) AS sold
 FROM watched w, stock s;
 
--- A paid order must have a confirmed payment, and a cancelled one must not (nothing refunds it)
+-- A paid order must have a confirmed payment, and a cancelled one must not keep one (payment-service refunds it)
 CREATE TEMP TABLE payment_mismatches AS
 SELECT o.status AS order_status, coalesce(p.status, 'none') AS payment_status, count(*) AS n
 FROM run_orders o
-LEFT JOIN dblink(:'conn' || 'payment_db', format(
-  'SELECT order_id, status::text FROM payments WHERE order_id = ANY (%L::uuid[])',
-  (SELECT coalesce(array_agg(id), '{}') FROM run_orders)
-)) AS p(order_id uuid, status text) ON p.order_id = o.id
+LEFT JOIN run_payments p ON p.order_id = o.id
 WHERE (o.status = 'paid' AND p.status IS DISTINCT FROM 'confirmed')
    OR (o.status = 'cancelled' AND p.status = 'confirmed')
 GROUP BY 1, 2;

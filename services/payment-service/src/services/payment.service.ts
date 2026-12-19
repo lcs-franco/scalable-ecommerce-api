@@ -20,7 +20,11 @@ type OrderCancelled = Pick<
   'orderId' | 'userId' | 'email'
 >
 
-type RefundableStatus = 'confirmed' | 'cancelling'
+type PaymentStatus = Payment['status']
+
+type RefundableStatus = Extract<PaymentStatus, 'confirmed' | 'cancelling'>
+
+type PaymentUpdate = Partial<typeof payments.$inferInsert>
 
 interface IDeps {
   db: Db
@@ -54,6 +58,21 @@ function toRefundUpdate(refundResult: RefundResult) {
 
 export function createPaymentService(deps: IDeps) {
   const { db, processor, log } = deps
+
+  async function transition(
+    paymentId: string,
+    from: PaymentStatus,
+    update: PaymentUpdate,
+    executor: Pick<Db, 'update'> = db,
+  ) {
+    const [row] = await executor
+      .update(payments)
+      .set(update)
+      .where(and(eq(payments.id, paymentId), eq(payments.status, from)))
+      .returning()
+
+    return row
+  }
 
   async function selectPayment(where: SQL) {
     const [payment] = await db.select().from(payments).where(where)
@@ -118,17 +137,13 @@ export function createPaymentService(deps: IDeps) {
       )
     }
 
-    await db
-      .update(payments)
-      .set({
-        ...toRefundUpdate(refundResult),
-        provider: processor.name,
-        providerPaymentId,
-      })
-      .where(and(eq(payments.id, payment.id), eq(payments.status, from)))
+    await transition(payment.id, from, {
+      ...toRefundUpdate(refundResult),
+      provider: processor.name,
+      providerPaymentId,
+    })
   }
 
-  // The order was cancelled while this charge ran: undo it instead of reporting it.
   async function settleCancelling(
     payment: Payment,
     providerResult: PaymentResult,
@@ -139,17 +154,12 @@ export function createPaymentService(deps: IDeps) {
       return
     }
 
-    await db
-      .update(payments)
-      .set({
-        status: 'cancelled',
-        provider: processor.name,
-        providerPaymentId: providerResult.providerPaymentId ?? null,
-        failureReason: providerResult.reason,
-      })
-      .where(
-        and(eq(payments.id, payment.id), eq(payments.status, 'cancelling')),
-      )
+    await transition(payment.id, 'cancelling', {
+      status: 'cancelled',
+      provider: processor.name,
+      providerPaymentId: providerResult.providerPaymentId ?? null,
+      failureReason: providerResult.reason,
+    })
   }
 
   async function processOrderPlaced(event: OrderPlaced) {
@@ -180,11 +190,12 @@ export function createPaymentService(deps: IDeps) {
     })
 
     const updated = await db.transaction(async (tx) => {
-      const [row] = await tx
-        .update(payments)
-        .set({ ...toOutcomeUpdate(providerResult), provider: processor.name })
-        .where(and(eq(payments.id, payment.id), eq(payments.status, 'pending')))
-        .returning()
+      const row = await transition(
+        payment.id,
+        'pending',
+        { ...toOutcomeUpdate(providerResult), provider: processor.name },
+        tx,
+      )
 
       if (row) await enqueueOutcome(tx, row, event.total)
 
