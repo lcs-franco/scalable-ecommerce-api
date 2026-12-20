@@ -51,13 +51,14 @@ SELECT w.product, w.initial, s.watched_final[w.product + 1] AS final,
                  WHERE i.product_id = w.id AND o.status <> 'cancelled'), 0) AS sold
 FROM watched w, stock s;
 
--- A paid order must have a confirmed payment, and a cancelled one must not keep one (payment-service refunds it)
+-- A paid order must have a confirmed payment, and a cancelled one must not keep one (payment-service refunds it).
+-- A cancelled order's payment still pending or cancelling only shows up when the poll timed out: it has not settled.
 CREATE TEMP TABLE payment_mismatches AS
 SELECT o.status AS order_status, coalesce(p.status, 'none') AS payment_status, count(*) AS n
 FROM run_orders o
 LEFT JOIN run_payments p ON p.order_id = o.id
 WHERE (o.status = 'paid' AND p.status IS DISTINCT FROM 'confirmed')
-   OR (o.status = 'cancelled' AND p.status = 'confirmed')
+   OR (o.status = 'cancelled' AND p.status IN ('confirmed', 'pending', 'cancelling'))
 GROUP BY 1, 2;
 
 -- stock_restorations is the restore's idempotency ledger (never purged): one row per order whose stock came back
