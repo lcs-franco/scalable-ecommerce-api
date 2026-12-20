@@ -24,9 +24,14 @@ SELECT * FROM dblink(:'conn' || 'payment_db', format(
 )) AS p(order_id uuid, status text);
 
 \if :poll
--- A refund enqueues nothing, so an empty outbox does not mean payment-service has settled
+-- A refund enqueues nothing, so an empty outbox does not mean payment-service has settled.
+-- A payment confirmed before its order was cancelled stays confirmed until payment-service consumes the cancellation.
+-- A checkout still in progress may yet compensate and restore stock.
 SELECT NOT EXISTS (SELECT FROM run_orders WHERE status = 'pending')
    AND NOT EXISTS (SELECT FROM run_payments WHERE status IN ('pending', 'cancelling'))
+   AND NOT EXISTS (SELECT FROM run_orders o JOIN run_payments p ON p.order_id = o.id
+                   WHERE o.status = 'cancelled' AND p.status = 'confirmed')
+   AND NOT EXISTS (SELECT FROM checkout_attempts WHERE status = 'in_progress' AND created_at >= :'since')
    AND NOT EXISTS (SELECT FROM leftovers WHERE n > 0) AS settled;
 \else
 CREATE TEMP TABLE watched AS
