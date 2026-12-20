@@ -263,16 +263,15 @@ describe('checkout idempotency and deadline', () => {
     })
   })
 
-  it('should release the key after a transaction conflict, so a retry runs again', async () => {
+  it('should replay a transaction conflict for the same key and run again for a new key', async () => {
     const productClient = mockProductClient()
     const { validateOrder } = productClient
-    let conflictNext = true
+    let validations = 0
 
     productClient.validateOrder = async (items, requestId) => {
-      if (conflictNext) {
-        conflictNext = false
-        throw new TransactionConflict()
-      }
+      validations++
+
+      if (validations === 1) throw new TransactionConflict()
 
       return validateOrder(items, requestId)
     }
@@ -284,7 +283,13 @@ describe('checkout idempotency and deadline', () => {
 
       expect(first.statusCode).toBe(503)
       expect(first.json().error).toBe('TRANSACTION_CONFLICT')
-      expect(retry.statusCode).toBe(201)
+      expect(retry.statusCode).toBe(503)
+      expect(retry.json()).toEqual(first.json())
+      expect(validations).toBe(1)
+
+      const fresh = await checkout(ctx, randomUUID())
+
+      expect(fresh.statusCode).toBe(201)
       expect(await orderCount()).toBe(1)
     })
   })
@@ -292,17 +297,13 @@ describe('checkout idempotency and deadline', () => {
   describe('deadline', () => {
     const deadline = { ...DEFAULT_CHECKOUT_OPTIONS, deadlineMs: 50 }
 
-    it('should stop before placing the order, restore cart and stock, and run again on a retry', async () => {
+    it('should stop before placing the order, restore cart and stock, and replay the failure', async () => {
       const cart = countingCartClient()
       const product = countingProductClient()
       const { validateOrder } = product.productClient
-      let slow = true
 
       product.productClient.validateOrder = async (items, requestId) => {
-        if (slow) {
-          slow = false
-          await sleep(100)
-        }
+        await sleep(100)
 
         return validateOrder(items, requestId)
       }
@@ -326,10 +327,11 @@ describe('checkout idempotency and deadline', () => {
 
           const retry = await checkout(ctx, key)
 
-          expect(retry.statusCode).toBe(201)
-          expect(cart.calls.checkout).toBe(2)
-          expect(product.calls.validateOrder).toBe(2)
-          expect(await orderCount()).toBe(1)
+          expect(retry.statusCode).toBe(503)
+          expect(retry.json()).toEqual(res.json())
+          expect(cart.calls.checkout).toBe(1)
+          expect(product.calls.validateOrder).toBe(1)
+          expect(await orderCount()).toBe(0)
         },
       )
     })

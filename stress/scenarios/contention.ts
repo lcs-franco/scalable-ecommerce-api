@@ -243,7 +243,7 @@ function checkout(token: string, paymentMethodId = 'pm_card_visa') {
     'outcome known': (r) => !outcomeUnknown(r),
   })
 
-  // A failed checkout answers only after the cart is restored, so clearing it now cannot be undone later; a leftover item would ride along in this user's next checkout
+  // A known failure, first answer or replay, comes only after the saga restored the cart, so clearing it now cannot be undone later; a leftover item would ride along in this user's next checkout
   if (order.status !== 201)
     send({ method: 'DELETE', route: '/api/cart', token })
 
