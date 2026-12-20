@@ -16,7 +16,7 @@ export const config = loadConfig(
     CART_SERVICE_URL: z.string().url(),
     PRODUCT_SERVICE_URL: z.string().url(),
     INTERNAL_SERVICE_TOKEN: internalServiceToken,
-    // Below the gateway's UPSTREAM_TIMEOUT_MS (10s), so the checkout is undone while its client still waits
+    // Below the gateway's UPSTREAM_TIMEOUT_MS (10s): past it, the checkout is undone and recorded as failed, so a retry with the same key replays that failure
     CHECKOUT_DEADLINE_MS: z.coerce.number().int().positive().default(8000),
   }),
 )

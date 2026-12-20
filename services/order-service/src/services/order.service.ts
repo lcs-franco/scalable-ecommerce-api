@@ -107,8 +107,8 @@ export function createOrderService(deps: IDeps) {
     try {
       return await runCheckout(claimed.owned, input, checkDeadline)
     } catch (error) {
-      // Only a 4xx is this key's answer: a 5xx may be transient, and the saga has already compensated
-      if (error instanceof ApplicationError && error.statusCode < 500) {
+      // A domain failure is final (the saga compensated, nothing was bought), so it is this key's answer even when it is a 503; an unexpected error releases the key
+      if (error instanceof ApplicationError) {
         await attempts.fail(claimed.owned, error)
       } else {
         await attempts.release(claimed.owned)
