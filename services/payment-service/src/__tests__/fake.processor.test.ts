@@ -74,6 +74,20 @@ describe('createFakeProcessor', () => {
     expect(declined).toBeLessThan(600)
   })
 
+  it('refunds every charge, whatever the failure rate', async () => {
+    const processor = createFakeProcessor({ failureRate: 1 })
+
+    await expect(
+      processor.refund({
+        providerPaymentId: `fake_${ORDER_ID}`,
+        idempotencyKey: `refund-order-${ORDER_ID}`,
+      }),
+    ).resolves.toEqual({
+      success: true,
+      providerRefundId: `fake_refund_${ORDER_ID}`,
+    })
+  })
+
   describe('latency', () => {
     afterEach(() => {
       vi.useRealTimers()

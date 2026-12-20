@@ -92,13 +92,14 @@ sequenceDiagram
   participant Pay as payment-service
   participant N as notification-service
 
-  Shopper->>GW: POST /api/orders { paymentMethodId }
-  GW->>O: forward (JWT + X-User-Id)
+  Shopper->>GW: POST /api/orders { paymentMethodId } + Idempotency-Key
+  GW->>O: forward (JWT + X-User-Id + Idempotency-Key)
+  Note over O: claim the key (checkout_attempts)
   O->>C: POST /cart/checkout (internal)
   C-->>O: cart items, cart cleared
   O->>P: POST /products/validate-order (internal)
   P-->>O: prices, stock decremented
-  Note over O: one transaction: order row + outbox row
+  Note over O: one transaction: order row + outbox row + attempt succeeded
   O-->>Shopper: 201 order (pending)
   O--)K: relay publishes order.placed
   K--)N: order.placed → order confirmation email
@@ -220,7 +221,7 @@ This starts Postgres, Redis, Kafka, Mailpit and the seven services, creates the 
 | http://localhost:3000/health | Gateway liveness                       |
 | http://localhost:8025        | Mailpit: emails sent by the platform   |
 
-Shopper journey through the gateway: `POST /api/auth/register` → `POST /api/auth/login` → `GET /api/products` → `POST /api/cart/items` → `POST /api/orders` (body `{ "paymentMethodId": "pm_card_visa" }`; `pm_card_chargeDeclined` exercises the failure path) → the order becomes `paid` once Stripe confirms → `GET /api/payments/order/:orderId`, with welcome, order and payment emails in Mailpit.
+Shopper journey through the gateway: `POST /api/auth/register` → `POST /api/auth/login` → `GET /api/products` → `POST /api/cart/items` → `POST /api/orders` (body `{ "paymentMethodId": "pm_card_visa" }`; `pm_card_chargeDeclined` exercises the failure path; header `Idempotency-Key`, a fresh value per checkout, reused on a retry to get the first outcome back) → the order becomes `paid` once Stripe confirms → `GET /api/payments/order/:orderId`, with welcome, order and payment emails in Mailpit.
 
 ### Develop
 

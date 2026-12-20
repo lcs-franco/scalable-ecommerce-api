@@ -1,5 +1,9 @@
-import { requestIdHeaders } from '@ecommerce/http'
-import { ErrorCode, InsufficientStock } from '../errors/index.js'
+import { CommonErrorCode, requestIdHeaders } from '@ecommerce/http'
+import {
+  ErrorCode,
+  InsufficientStock,
+  TransactionConflict,
+} from '../errors/index.js'
 import { readUpstreamError } from './upstream.js'
 
 interface IOrderItem {
@@ -37,6 +41,10 @@ export function createProductClient(opts: IProductClientOptions) {
       const upstream = await readUpstreamError(res)
       if (upstream.code === ErrorCode.INSUFFICIENT_STOCK) {
         throw new InsufficientStock(upstream.message)
+      }
+
+      if (upstream.code === CommonErrorCode.TRANSACTION_CONFLICT) {
+        throw new TransactionConflict(upstream.message)
       }
 
       throw new Error(

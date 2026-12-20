@@ -2,10 +2,13 @@ import { createHash } from 'node:crypto'
 import type {
   IPaymentProcessor,
   IProcessPaymentInput,
+  IRefundInput,
   PaymentResult,
+  RefundResult,
 } from './payment-processor.js'
 
 const DECLINED_TEST_CARD = 'pm_card_chargeDeclined'
+const PAYMENT_ID_PREFIX = 'fake_'
 
 interface IFakeProcessorOptions {
   latencyMs?: number
@@ -34,7 +37,7 @@ export function createFakeProcessor(
   ): Promise<PaymentResult> {
     await sleep(latencyMs + Math.random() * jitterMs)
 
-    const providerPaymentId = `fake_${input.metadata.orderId}`
+    const providerPaymentId = `${PAYMENT_ID_PREFIX}${input.metadata.orderId}`
 
     if (
       input.paymentMethod === DECLINED_TEST_CARD ||
@@ -46,5 +49,13 @@ export function createFakeProcessor(
     return { success: true, providerPaymentId }
   }
 
-  return { name: 'fake', processPayment }
+  async function refund(input: IRefundInput): Promise<RefundResult> {
+    await sleep(latencyMs + Math.random() * jitterMs)
+
+    const orderId = input.providerPaymentId.slice(PAYMENT_ID_PREFIX.length)
+
+    return { success: true, providerRefundId: `fake_refund_${orderId}` }
+  }
+
+  return { name: 'fake', processPayment, refund }
 }

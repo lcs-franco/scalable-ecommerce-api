@@ -16,18 +16,20 @@ const INPUT = {
 describe('createStripeProcessor', () => {
   const create = vi.fn()
   const cancel = vi.fn()
+  const createRefund = vi.fn()
   const log = { error: vi.fn(), warn: vi.fn() }
   const processor = createStripeProcessor({
-    stripe: { paymentIntents: { create, cancel } } as unknown as Pick<
-      Stripe,
-      'paymentIntents'
-    >,
+    stripe: {
+      paymentIntents: { create, cancel },
+      refunds: { create: createRefund },
+    } as unknown as Pick<Stripe, 'paymentIntents' | 'refunds'>,
     log,
   })
 
   beforeEach(() => {
     create.mockReset()
     cancel.mockReset()
+    createRefund.mockReset()
     log.error.mockReset()
     log.warn.mockReset()
   })
@@ -188,5 +190,98 @@ describe('createStripeProcessor', () => {
     })
     expect(log.error).toHaveBeenCalledOnce()
     expect(log.error.mock.calls[0]).toContain(err)
+  })
+
+  describe('refund', () => {
+    const REFUND_INPUT = {
+      providerPaymentId: 'pi_ok',
+      idempotencyKey:
+        'refund-order-11111111-1111-1111-1111-111111111111' as const,
+    }
+
+    it('refunds the whole payment intent with the idempotency key', async () => {
+      createRefund.mockResolvedValue({ id: 're_1', status: 'succeeded' })
+
+      await expect(processor.refund(REFUND_INPUT)).resolves.toEqual({
+        success: true,
+        providerRefundId: 're_1',
+      })
+      expect(createRefund).toHaveBeenCalledWith(
+        { payment_intent: 'pi_ok', reason: 'requested_by_customer' },
+        { idempotencyKey: REFUND_INPUT.idempotencyKey },
+      )
+    })
+
+    it('counts a pending refund as accepted', async () => {
+      createRefund.mockResolvedValue({ id: 're_1', status: 'pending' })
+
+      await expect(processor.refund(REFUND_INPUT)).resolves.toEqual({
+        success: true,
+        providerRefundId: 're_1',
+      })
+    })
+
+    it.each(['failed', 'canceled'])(
+      'maps a %s refund to failure',
+      async (status) => {
+        createRefund.mockResolvedValue({ id: 're_1', status })
+
+        await expect(processor.refund(REFUND_INPUT)).resolves.toEqual({
+          success: false,
+          reason: `refund ${status}`,
+        })
+      },
+    )
+
+    it('counts a charge that is already refunded as refunded', async () => {
+      createRefund.mockRejectedValue(
+        new Stripe.errors.StripeInvalidRequestError({
+          type: 'invalid_request_error',
+          code: 'charge_already_refunded',
+          message: 'Charge ch_1 has already been refunded.',
+        }),
+      )
+
+      await expect(processor.refund(REFUND_INPUT)).resolves.toEqual({
+        success: true,
+      })
+    })
+
+    it('maps any other request Stripe refuses to failure with its message', async () => {
+      createRefund.mockRejectedValue(
+        new Stripe.errors.StripeInvalidRequestError({
+          type: 'invalid_request_error',
+          code: 'charge_disputed',
+          message: 'Charge ch_1 has been charged back.',
+        }),
+      )
+
+      await expect(processor.refund(REFUND_INPUT)).resolves.toEqual({
+        success: false,
+        reason: 'Charge ch_1 has been charged back.',
+      })
+    })
+
+    it.each([
+      new Stripe.errors.StripeConnectionError({
+        type: 'api_error',
+        message: 'socket hang up',
+      }),
+      new Stripe.errors.StripeAPIError({
+        type: 'api_error',
+        message: 'internal error',
+      }),
+      new Stripe.errors.StripeRateLimitError({
+        type: 'rate_limit_error',
+        message: 'too many requests',
+      }),
+    ])(
+      'rethrows a transient $constructor.name so the refund is retried',
+      async (err) => {
+        createRefund.mockRejectedValue(err)
+
+        await expect(processor.refund(REFUND_INPUT)).rejects.toBe(err)
+      },
+    )
   })
 })

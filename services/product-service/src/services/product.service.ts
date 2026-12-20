@@ -33,6 +33,13 @@ interface IProductServiceOptions {
 const DEFAULT_SEARCH_WALK_BUDGET_MS = 200
 const QUERY_CANCELED = '57014'
 
+// Every transaction locks product rows in the same order, so two orders sharing products cannot deadlock
+function inLockOrder(items: IOrderItem[]) {
+  return [...items].sort((a, b) =>
+    a.productId < b.productId ? -1 : a.productId > b.productId ? 1 : 0,
+  )
+}
+
 export function createProductService(
   db: Db,
   {
@@ -166,7 +173,7 @@ export function createProductService(
     return db.transaction(async (tx) => {
       const validated = []
 
-      for (const item of items) {
+      for (const item of inLockOrder(items)) {
         const rows = await tx
           .update(products)
           .set({
@@ -196,7 +203,7 @@ export function createProductService(
 
   async function restoreStock(items: IOrderItem[]) {
     return db.transaction(async (tx) => {
-      for (const item of items) {
+      for (const item of inLockOrder(items)) {
         const [updated] = await tx
           .update(products)
           .set({
@@ -220,7 +227,7 @@ export function createProductService(
       if (claimed.length === 0) return
 
       // Deleted products are skipped: a 404 would fail every redelivery.
-      for (const item of items) {
+      for (const item of inLockOrder(items)) {
         await tx
           .update(products)
           .set({ stock: sql`stock + ${item.quantity}` })

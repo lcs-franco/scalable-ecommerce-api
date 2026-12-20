@@ -32,7 +32,10 @@ export async function buildApp(opts: IBuildAppOptions) {
     logger: opts.logger,
   })
 
-  app.decorate('paymentService', createPaymentService({ db, processor }))
+  app.decorate(
+    'paymentService',
+    createPaymentService({ db, processor, log: opts.logger }),
+  )
 
   await app.register(paymentRoutes)
 

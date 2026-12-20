@@ -17,6 +17,7 @@ import {
   createTestApp,
   DEFAULT_USER_EMAIL,
   DEFAULT_USER_ID,
+  idempotencyKey,
   mockCartClient,
   mockProductClient,
   outboxEvents,
@@ -106,7 +107,10 @@ describe('order routes', () => {
     return target.inject({
       method: 'POST',
       url: '/orders',
-      headers: { authorization: `Bearer ${token ?? userToken(target)}` },
+      headers: {
+        authorization: `Bearer ${token ?? userToken(target)}`,
+        ...idempotencyKey(),
+      },
       payload: { paymentMethodId: PAYMENT_METHOD_ID },
     })
   }
@@ -174,6 +178,7 @@ describe('order routes', () => {
           headers: {
             authorization: `Bearer ${userToken(ctx.app)}`,
             'x-request-id': REQUEST_ID,
+            ...idempotencyKey(),
           },
           payload: { paymentMethodId: PAYMENT_METHOD_ID },
         })
@@ -238,7 +243,10 @@ describe('order routes', () => {
       const res = await app.inject({
         method: 'POST',
         url: '/orders',
-        headers: { authorization: `Bearer ${userToken(app)}` },
+        headers: {
+          authorization: `Bearer ${userToken(app)}`,
+          ...idempotencyKey(),
+        },
         payload,
       })
 
@@ -508,7 +516,9 @@ describe('order routes', () => {
       const ctx = await createTestApp()
 
       try {
-        await ctx.app.orderService.markAsPaid(orderId)
+        await expect(ctx.app.orderService.markAsPaid(orderId)).resolves.toBe(
+          'paid',
+        )
 
         expect(await statusChanges(ctx.db)).toEqual([
           {
@@ -545,12 +555,31 @@ describe('order routes', () => {
       const ctx = await createTestApp()
 
       try {
-        await ctx.app.orderService.markAsPaid(orderId)
+        await expect(ctx.app.orderService.markAsPaid(orderId)).resolves.toBe(
+          'paid',
+        )
         expect(await statusChanges(ctx.db)).toEqual(before)
       } finally {
         await ctx.app.close()
         await ctx.pool.end()
       }
+    })
+
+    it('should report the current status of a cancelled order instead of paying it', async () => {
+      const orderId = (await placeTestOrder()).json().id
+
+      await setStatus(orderId, 'cancelled')
+
+      await expect(app.orderService.markAsPaid(orderId)).resolves.toBe(
+        'cancelled',
+      )
+      expect(await orderStatus(orderId)).toBe('cancelled')
+    })
+
+    it('should report no status for an unknown order', async () => {
+      await expect(
+        app.orderService.markAsPaid(crypto.randomUUID()),
+      ).resolves.toBeNull()
     })
   })
 
@@ -617,7 +646,7 @@ describe('order routes', () => {
       const productClient = mockProductClient()
 
       await withApp({ productClient }, async (ctx) => {
-        let paid: Promise<void> | undefined
+        let paid: Promise<unknown> | undefined
 
         productClient.restoreOrderStock = async () => {
           paid = ctx.app.orderService.markAsPaid(orderId)

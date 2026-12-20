@@ -13,7 +13,18 @@ import type { createProductClient } from '../clients/product.client.js'
 import { saga } from '../config/saga.js'
 import type { Db } from '../db/index.js'
 import { orderItems, orders, type OrderStatus } from '../db/schema.js'
-import { InvalidStatusTransition, OrderNotFound } from '../errors/index.js'
+import {
+  ApplicationError,
+  CheckoutDeadlineExceeded,
+  InvalidStatusTransition,
+  OrderNotFound,
+} from '../errors/index.js'
+import {
+  createCheckoutAttempts,
+  type IOwnedAttempt,
+  replay,
+  requestFingerprint,
+} from './checkout-attempts.js'
 
 export interface IListOptions {
   userId?: string
@@ -32,11 +43,26 @@ const VALID_TRANSITIONS: Record<OrderStatus, OrderStatus[]> = {
   cancelled: [],
 }
 
+export interface ICheckoutOptions {
+  deadlineMs: number
+  // An in-progress attempt older than this was left by a crash, and its key may run again
+  staleAfterMs: number
+}
+
+export interface IPlaceOrderInput {
+  user: Pick<ITokenPayload, 'userId' | 'email'>
+  userToken: string
+  idempotencyKey: string
+  paymentMethodId: string
+  requestId?: string
+}
+
 interface IDeps {
   db: Db
   cartClient: ReturnType<typeof createCartClient>
   productClient: ReturnType<typeof createProductClient>
   createSaga: typeof saga
+  checkout: ICheckoutOptions
 }
 
 function enqueueStatusChanged(tx: OutboxDb, order: Order) {
@@ -54,27 +80,67 @@ function enqueueStatusChanged(tx: OutboxDb, order: Order) {
 }
 
 export function createOrderService(deps: IDeps) {
-  const { db, cartClient, productClient, createSaga } = deps
+  const { db, cartClient, productClient, createSaga, checkout } = deps
+  const attempts = createCheckoutAttempts(db, checkout.staleAfterMs)
 
-  async function placeOrder(
-    user: Pick<ITokenPayload, 'userId' | 'email'>,
-    userToken: string,
-    paymentMethodId: string,
-    requestId?: string,
+  function startDeadline() {
+    const expiresAt = performance.now() + checkout.deadlineMs
+
+    return () => {
+      if (performance.now() >= expiresAt) throw new CheckoutDeadlineExceeded()
+    }
+  }
+
+  async function placeOrder(input: IPlaceOrderInput) {
+    const checkDeadline = startDeadline()
+    const fingerprint = requestFingerprint(input)
+    const claimed = await attempts.claim(
+      input.user.userId,
+      input.idempotencyKey,
+      fingerprint,
+    )
+
+    if ('recorded' in claimed) {
+      return findById(replay(claimed.recorded, fingerprint))
+    }
+
+    try {
+      return await runCheckout(claimed.owned, input, checkDeadline)
+    } catch (error) {
+      // A domain failure is final (the saga compensated, nothing was bought), so it is this key's answer even when it is a 503; an unexpected error releases the key
+      if (error instanceof ApplicationError) {
+        await attempts.fail(claimed.owned, error)
+      } else {
+        await attempts.release(claimed.owned)
+      }
+
+      throw error
+    }
+  }
+
+  async function runCheckout(
+    owned: IOwnedAttempt,
+    input: IPlaceOrderInput,
+    checkDeadline: () => void,
   ) {
+    const { user, userToken, paymentMethodId, requestId } = input
     const { userId, email } = user
     const s = createSaga()
 
     return s.run(async () => {
+      checkDeadline()
+
       const cart = await cartClient.checkout(userId, requestId)
 
       s.addCompensation(() => cartClient.restore(cart, userToken, requestId))
+      checkDeadline()
 
       const validatedItems = await productClient.validateOrder(cart, requestId)
 
       s.addCompensation(() =>
         productClient.restoreStock(validatedItems, requestId),
       )
+      checkDeadline()
 
       const total = validatedItems.reduce(
         (sum, item) => sum + item.price * item.quantity,
@@ -113,6 +179,8 @@ export function createOrderService(deps: IDeps) {
           },
           { key: order.id },
         )
+
+        await attempts.succeed(tx, owned, order.id)
 
         return { ...order, items: insertedItems }
       })
@@ -200,8 +268,16 @@ export function createOrderService(deps: IDeps) {
     return updated
   }
 
-  async function markAsPaid(orderId: string) {
-    await transition(orderId, 'pending', 'paid')
+  async function markAsPaid(orderId: string): Promise<OrderStatus | null> {
+    if (await transition(orderId, 'pending', 'paid')) return 'paid'
+
+    const [current] = await db
+      .select({ status: orders.status })
+      .from(orders)
+      .where(eq(orders.id, orderId))
+      .limit(1)
+
+    return current?.status ?? null
   }
 
   async function markAsCancelled(orderId: string) {

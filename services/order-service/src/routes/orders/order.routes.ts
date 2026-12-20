@@ -6,6 +6,7 @@ import {
   ListOrdersQuerySchema,
   OrderParamsSchema,
   PlaceOrderBodySchema,
+  PlaceOrderHeadersSchema,
   UpdateStatusBodySchema,
 } from './schemas/order.schemas.js'
 
@@ -18,16 +19,19 @@ export async function orderRoutes(fastify: FastifyInstance) {
 
   app.post(
     '/orders',
-    { schema: { body: PlaceOrderBodySchema } },
+    {
+      schema: { body: PlaceOrderBodySchema, headers: PlaceOrderHeadersSchema },
+    },
     async (request, reply) => {
       const token = request.headers.authorization?.replace('Bearer ', '') ?? ''
 
-      const order = await app.orderService.placeOrder(
-        request.user,
-        token,
-        request.body.paymentMethodId,
-        request.id,
-      )
+      const order = await app.orderService.placeOrder({
+        user: request.user,
+        userToken: token,
+        idempotencyKey: request.headers['idempotency-key'],
+        paymentMethodId: request.body.paymentMethodId,
+        requestId: request.id,
+      })
 
       return reply.status(201).send(order)
     },

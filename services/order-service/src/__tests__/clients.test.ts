@@ -6,6 +6,7 @@ import {
   ApplicationError,
   CartEmpty,
   InsufficientStock,
+  TransactionConflict,
 } from '../errors/index.js'
 
 describe('service clients', () => {
@@ -95,6 +96,23 @@ describe('service clients', () => {
       expect((error as Error).message).toBe(
         'Insufficient stock for product product-1',
       )
+    })
+
+    it('should throw a 503 TransactionConflict when product-service deadlocked', async () => {
+      upstreamReplies(503, {
+        error: 'TRANSACTION_CONFLICT',
+        message: 'The transaction conflicted with another one, retry later',
+      })
+
+      const error = await productClient()
+        .validateOrder(items)
+        .catch((e: unknown) => e)
+
+      expect(error).toBeInstanceOf(TransactionConflict)
+      expect(error).toMatchObject({
+        statusCode: 503,
+        code: 'TRANSACTION_CONFLICT',
+      })
     })
 
     it('should fall back to a generic message when upstream sends none', async () => {

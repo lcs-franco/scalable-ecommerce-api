@@ -3,11 +3,23 @@ import Stripe from 'stripe'
 import type {
   IPaymentProcessor,
   IProcessPaymentInput,
+  IRefundInput,
   PaymentResult,
+  RefundResult,
 } from './payment-processor.js'
 
+const REFUND_FAILED_STATUSES = new Set(['failed', 'canceled'])
+
+function isTransient(err: unknown) {
+  return (
+    err instanceof Stripe.errors.StripeConnectionError ||
+    err instanceof Stripe.errors.StripeAPIError ||
+    err instanceof Stripe.errors.StripeRateLimitError
+  )
+}
+
 interface IStripeProcessorOptions {
-  stripe: Pick<Stripe, 'paymentIntents'>
+  stripe: Pick<Stripe, 'paymentIntents' | 'refunds'>
   log: Pick<Logger, 'error' | 'warn'>
 }
 
@@ -91,5 +103,37 @@ export function createStripeProcessor(
     }
   }
 
-  return { name: 'stripe', processPayment }
+  async function refund(input: IRefundInput): Promise<RefundResult> {
+    try {
+      const created = await stripe.refunds.create(
+        {
+          payment_intent: input.providerPaymentId,
+          reason: 'requested_by_customer',
+        },
+        { idempotencyKey: input.idempotencyKey },
+      )
+
+      if (created.status && REFUND_FAILED_STATUSES.has(created.status)) {
+        return { success: false, reason: `refund ${created.status}` }
+      }
+
+      return { success: true, providerRefundId: created.id }
+    } catch (err) {
+      // Past the 24h idempotency window, a retried refund finds the charge already refunded.
+      if (
+        err instanceof Stripe.errors.StripeInvalidRequestError &&
+        err.code === 'charge_already_refunded'
+      ) {
+        return { success: true }
+      }
+
+      if (isTransient(err) || !(err instanceof Stripe.errors.StripeError)) {
+        throw err
+      }
+
+      return { success: false, reason: err.message }
+    }
+  }
+
+  return { name: 'stripe', processPayment, refund }
 }

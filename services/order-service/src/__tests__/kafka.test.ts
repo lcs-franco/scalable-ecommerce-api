@@ -21,6 +21,7 @@ import {
   createTestApp,
   DEFAULT_USER_EMAIL,
   DEFAULT_USER_ID,
+  idempotencyKey,
   userToken,
 } from './helpers.js'
 
@@ -67,7 +68,10 @@ describe('order-service on the broker', () => {
     const res = await ctx.app.inject({
       method: 'POST',
       url: '/orders',
-      headers: { authorization: `Bearer ${userToken(ctx.app)}` },
+      headers: {
+        authorization: `Bearer ${userToken(ctx.app)}`,
+        ...idempotencyKey(),
+      },
       payload: { paymentMethodId: 'pm_card_visa' },
     })
 
@@ -148,5 +152,41 @@ describe('order-service on the broker', () => {
       async () => expect(await orderStatus(orderId)).toBe('cancelled'),
       WAIT,
     )
+  })
+
+  it('warns with the current status when payment.confirmed arrives for a cancelled order', async () => {
+    const orderId = await placeOrder()
+
+    await ctx.app.inject({
+      method: 'PATCH',
+      url: `/orders/${orderId}/status`,
+      headers: { authorization: `Bearer ${adminToken(ctx.app)}` },
+      payload: { status: 'cancelled' },
+    })
+
+    const warn = vi.spyOn(ctx.app.log, 'warn')
+
+    try {
+      await producer.publish(Topics.PAYMENT_CONFIRMED, {
+        ...recipient,
+        orderId,
+        paymentId: crypto.randomUUID(),
+        amount: 3000,
+        provider: 'stripe',
+      })
+
+      await vi.waitFor(
+        () =>
+          expect(warn).toHaveBeenCalledWith(
+            { orderId, status: 'cancelled' },
+            expect.any(String),
+          ),
+        WAIT,
+      )
+    } finally {
+      warn.mockRestore()
+    }
+
+    expect(await orderStatus(orderId)).toBe('cancelled')
   })
 })
