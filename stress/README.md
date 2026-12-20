@@ -8,10 +8,10 @@ It runs alongside `pnpm dev`: own volumes, host ports shifted by `stress.env` (g
 
 Each investigation is a GitHub issue with hypotheses, attacked from `scenarios/` and written up in `docs/stress/`.
 
-| Investigation         | Issue                                                                 | Verdict                                                                                                                         | Write-up                                        |
-| --------------------- | --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------- |
-| Data volume (no load) | [#75](https://github.com/lcs-franco/scalable-ecommerce-api/issues/75) | Broken: every list read scanned its table; fixed by #116–#119                                                                   | [data-volume.md](../docs/stress/data-volume.md) |
-| Contention            | [#76](https://github.com/lcs-franco/scalable-ecommerce-api/issues/76) | Broken: no oversell, but crossed carts deadlock checkout, abandoned checkouts still complete, and cancelled orders stay charged | [contention.md](../docs/stress/contention.md)   |
+| Investigation         | Issue                                                                 | Verdict                                                                                                                                                                                               | Write-up                                        |
+| --------------------- | --------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------- |
+| Data volume (no load) | [#75](https://github.com/lcs-franco/scalable-ecommerce-api/issues/75) | Broken: every list read scanned its table; fixed by #116–#119                                                                                                                                         | [data-volume.md](../docs/stress/data-volume.md) |
+| Contention            | [#76](https://github.com/lcs-franco/scalable-ecommerce-api/issues/76) | Fixed (#127–#129): crossed carts no longer deadlock, abandoned checkouts are resolved through an idempotency key, cancelled orders are refunded; checkout latency at 50/s is an open capacity finding | [contention.md](../docs/stress/contention.md)   |
 
 ## Usage
 
